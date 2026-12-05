@@ -4,12 +4,11 @@ using Module.Agentrouter.SharedLogic;
 namespace Module.Agentrouter.Features.Proxy;
 
 /// <summary>
-/// One row of the read-only pool table: the producer's endpoint joined with
-/// the health and provenance the Proxy citizen committed alongside it.
+/// One local pool row. Display labels never contain proxy passwords.
 /// </summary>
 internal sealed class ProxyPoolRow(AgentProxyRow row)
 {
-    public string EndpointText => row.Endpoint.Canonical;
+    public string EndpointText => AgentProxyPool.Label(row.Endpoint);
 
     public string Scheme => row.Endpoint.Scheme;
 
@@ -43,5 +42,7 @@ internal sealed class ProxyPoolRow(AgentProxyRow row)
 
     public string Diagnostic => row.Diagnostic ?? "Not checked";
 
-    public string Origin => row.OriginAccountId ?? "—";
+    public string Origin => row.IsCopied && row.IsManual ? "Citadel + Manual"
+        : row.IsManual ? "Manual"
+        : row.OriginAccountId is { } account ? "Citadel · " + account : "Citadel";
 }

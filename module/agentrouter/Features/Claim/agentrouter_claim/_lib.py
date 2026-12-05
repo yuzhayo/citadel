@@ -17,6 +17,27 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+def browser_proxy_options(proxy: str | None) -> dict | None:
+    """Translate a canonical endpoint without losing HTTP proxy credentials."""
+    if proxy is None:
+        return None
+    try:
+        uri = urlsplit(proxy)
+        if (uri.scheme not in ("http", "https", "socks4", "socks5")
+                or not uri.hostname or not uri.port or not 1 <= uri.port <= 65535
+                or uri.path not in ("", "/") or uri.query or uri.fragment):
+            raise ValueError()
+        host = f"[{uri.hostname}]" if ":" in uri.hostname else uri.hostname
+        options = {"server": f"{uri.scheme}://{host}:{uri.port}"}
+        if uri.username is not None:
+            options["username"] = unquote(uri.username)
+            options["password"] = unquote(uri.password or "")
+        return options
+    except ValueError:
+        raise ValueError("Invalid proxy endpoint.") from None
 
 
 # ----------------------------------------------------------------------

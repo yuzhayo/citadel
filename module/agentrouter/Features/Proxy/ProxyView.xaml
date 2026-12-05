@@ -7,8 +7,8 @@
              UseLayoutRounding="True"
              SnapsToDevicePixels="True">
     <!--
-      Read-only mirror of the Proxy screen's committed pool. No Ban, Remove or
-      health-refresh actions here: those write files this screen does not own.
+      Agent Router's saved pool. Reload copies the producer snapshot; Add proxy
+      persists manual entries locally. Neither action changes Citadel Proxy.
     -->
     <setting:SettingViewport Mode="Contained">
         <Grid>
@@ -22,11 +22,11 @@
                     <StackPanel>
                         <TextBlock x:Name="SummaryText"
                                    FontWeight="SemiBold"
-                                   Text="Committed pool: 0 proxies" />
+                                   Text="Agent Router pool: 0 proxies" />
                         <TextBlock Margin="0,4,0,0"
                                    Foreground="{DynamicResource Body}"
                                    TextWrapping="Wrap"
-                                   Text="Read-only view of the pool committed by the Proxy screen. Health and origin come from that screen's sidecars; Agentrouter never writes them." />
+                                   Text="Reload takes a fresh copy of Citadel Proxy. Add proxy saves your own entries here; Reload preserves them. Health reflects the last copied check, not a new test." />
                         <TextBlock x:Name="StatusText"
                                    Margin="0,4,0,0"
                                    Foreground="{DynamicResource Body}"
@@ -36,10 +36,15 @@
                     </StackPanel>
                 </setting:SettingActionCard.Content>
                 <setting:SettingActionCard.ActionContent>
-                    <setting:SettingButton x:Name="ReloadButton"
+                    <StackPanel Orientation="Horizontal">
+                        <setting:SettingButton x:Name="AddProxyButton" Content="Add proxy"
+                                               Margin="0,0,8,0" Click="AddProxyButton_Click"
+                                               AutomationProperties.Name="Add proxy" />
+                        <setting:SettingButton x:Name="ReloadButton"
                                            Content="Reload"
                                            Click="ReloadButton_Click"
-                                           AutomationProperties.Name="Reload committed proxy pool" />
+                                           AutomationProperties.Name="Copy latest Citadel proxy pool" />
+                    </StackPanel>
                 </setting:SettingActionCard.ActionContent>
             </setting:SettingActionCard>
 
@@ -50,7 +55,7 @@
                     <setting:SettingTable x:Name="PoolTable"
                                           setting:UiPreference.Key="agentrouter.proxy.table"
                                           CanUserSortColumns="True"
-                                          AutomationProperties.Name="Committed proxy pool">
+                                          AutomationProperties.Name="Agent Router saved proxy pool">
                         <setting:SettingTable.InteractiveColumns>
                             <DataGridTextColumn Header="Endpoint"
                                                 Binding="{Binding EndpointText}"
@@ -109,7 +114,7 @@
                                FontSize="16"
                                FontWeight="SemiBold"
                                IsHitTestVisible="False"
-                               Text="No committed proxies."
+                                Text="No saved proxies. Use Reload or Add proxy."
                                Visibility="Collapsed" />
                 </Grid>
             </Border>

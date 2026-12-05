@@ -2,37 +2,28 @@ using CitadelBridge;
 
 namespace Module.Agentrouter.SharedLogic;
 
-/// <summary>
-/// One pool endpoint as Agentrouter sees it: the producer's committed endpoint
-/// joined with its health and provenance sidecars.
-/// </summary>
+/// <summary>One local endpoint with its copied metadata and source memberships.</summary>
 internal sealed record AgentProxyRow(
     ProxyEndpoint Endpoint,
     ProxyHealthState Health,
     long? LatencyMilliseconds,
     DateTimeOffset? CheckedAtUtc,
     string? Diagnostic,
-    string? OriginAccountId);
+    string? OriginAccountId,
+    bool IsManual = false,
+    bool IsCopied = true);
 
-/// <summary>
-/// Read-only adapter over the Proxy citizen's committed pool.
-///
-/// module/proxy is the producer and the only writer of
-/// %LocalAppData%\Citadel\Proxy\*. This screen compiles the three shared
-/// contracts — location, syntax, health and provenance — and reads them; it
-/// never calls Ban, Commit or RemoveFromActive, and it keeps any rejection of
-/// an endpoint local to itself rather than announcing it back to the pool.
-///
-/// Routing policy (which endpoint an agent gets, which schemes are usable) is
-/// deliberately absent until a consumer needs it. The shared contract owns
-/// location and syntax but no routing policy, and neither does this adapter.
-/// </summary>
+internal sealed record AgentProxyChoice(string Value, string Label);
+
+/// <summary>Local read model shared by Proxy and Shortcuts; never reads Citadel's pool.</summary>
 internal sealed class AgentProxyPool
 {
     private readonly object _sync = new();
-    private IReadOnlyList<AgentProxyRow> _rows = [];
-    private int _skippedLines;
-    private long _revision;
+    private AgentProxyPoolState _state = AgentProxyPoolState.Empty;
+
+    public AgentProxyPool(AgentProxyPoolStore? store = null) => Store = store ?? new AgentProxyPoolStore();
+
+    public AgentProxyPoolStore Store { get; }
 
     public IReadOnlyList<AgentProxyRow> Rows
     {
@@ -40,63 +31,55 @@ internal sealed class AgentProxyPool
         {
             lock (_sync)
             {
-                return _rows;
+                return _state.Rows;
             }
         }
     }
 
-    /// <summary>Malformed lines the producer's file had, as reported by the contract.</summary>
-    public int SkippedLines
+    public DateTimeOffset? CopiedAtUtc
     {
         get
         {
             lock (_sync)
             {
-                return _skippedLines;
-            }
-        }
-    }
-
-    /// <summary>Producer's last commit time, in ticks; 0 when no pool exists yet.</summary>
-    public long Revision
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _revision;
+                return _state.CopiedAtUtc;
             }
         }
     }
 
     public void Reload()
     {
-        // Pool first: the origins sidecar is fingerprinted against it, and the
-        // contract rejects it as stale the moment the committed pool changes.
-        var pool = ProxyPoolContract.ReadSnapshot();
-        var health = ProxyPoolHealthContract.ReadSnapshot();
-        var origins = ProxyPoolOriginContract.ReadSnapshot(pool);
-
-        var rows = new List<AgentProxyRow>(pool.Endpoints.Length);
-        foreach (var endpoint in pool.Endpoints)
-        {
-            var key = ProxyPoolHealthContract.EndpointKey(endpoint);
-            health.Entries.TryGetValue(key, out var record);
-            origins.Entries.TryGetValue(key, out var origin);
-            rows.Add(new AgentProxyRow(
-                endpoint,
-                record?.State ?? ProxyHealthState.Unknown,
-                record?.LatencyMilliseconds,
-                record?.CheckedAtUtc,
-                record?.Detail,
-                origin?.AccountId));
-        }
-
-        lock (_sync)
-        {
-            _rows = rows;
-            _skippedLines = pool.SkippedLines;
-            _revision = pool.Revision;
-        }
+        var state = Store.Read();
+        lock (_sync) _state = state;
     }
+
+    public IReadOnlyList<AgentProxyChoice> Choices(string? selected)
+    {
+        var choices = new List<AgentProxyChoice> { new("No proxy", "No proxy"), new("Random", "Random") };
+        choices.AddRange(Rows.Select(row => new AgentProxyChoice(row.Endpoint.Canonical, Label(row.Endpoint))));
+        if (!string.IsNullOrWhiteSpace(selected) && !choices.Any(choice => choice.Value == selected))
+            choices.Add(new AgentProxyChoice(selected,
+                ProxyPoolContract.TryParse(selected, null, out var endpoint)
+                    ? Label(endpoint) + " · saved selection" : "Invalid saved proxy — choose another"));
+        return choices;
+    }
+
+    public string? Resolve(string selection)
+    {
+        if (selection.Equals("No proxy", StringComparison.OrdinalIgnoreCase)) return null;
+        if (selection.Equals("Random", StringComparison.OrdinalIgnoreCase))
+        {
+            var rows = Rows;
+            if (rows.Count == 0)
+                throw new InvalidOperationException("No proxies available. Reload or Add proxy, or select No proxy.");
+            return rows[Random.Shared.Next(rows.Count)].Endpoint.Canonical;
+        }
+        if (!ProxyPoolContract.TryParse(selection, null, out var endpoint))
+            throw new InvalidOperationException("Invalid saved proxy. Select a valid proxy or No proxy.");
+        return endpoint.Canonical;
+    }
+
+    public static string Label(ProxyEndpoint endpoint) => endpoint.HasAuthentication
+        ? $"{endpoint.Username}@{endpoint.Server} · {ProxyPoolHealthContract.EndpointKey(endpoint)[..6]}"
+        : endpoint.Server;
 }

@@ -1,3 +1,5 @@
+using CitadelBridge;
+
 namespace Module.Agentrouter.Features.Claim;
 
 /// <summary>Public boundary consumed by the Shortcuts UI.</summary>
@@ -30,10 +32,10 @@ public interface IAgentRouterClaimService : IDisposable
 
     ProfileBalanceState Read(string profileId);
 
-    Task<BalanceCheckOutcome> CheckAsync(string profileId,
+    Task<BalanceCheckOutcome> CheckAsync(string profileId, string? proxy,
         CancellationToken cancellationToken = default);
 
-    Task<LoginCheckOutcome> CheckLoginAsync(string profileId,
+    Task<LoginCheckOutcome> CheckLoginAsync(string profileId, string? proxy,
         CancellationToken cancellationToken = default);
 }
 
@@ -84,15 +86,15 @@ public sealed class AgentRouterClaimFeature : IAgentRouterClaimService
 {
     private readonly AgentrouterClaimClient _claims = new();
     private readonly AgentRouterRunProfileStore _profiles = new();
-    private readonly AgentRouterProxyManager _proxyManager = new();
+    private readonly AgentRouterCheckLimiter _checkLimiter = new();
     private readonly AgentRouterBalanceService _balances;
     private readonly AgentRouterLoginService _login;
     private int _disposed;
 
     public AgentRouterClaimFeature()
     {
-        _balances = new AgentRouterBalanceService(_profiles, _proxyManager);
-        _login = new AgentRouterLoginService(_profiles, _proxyManager);
+        _balances = new AgentRouterBalanceService(_profiles, _checkLimiter);
+        _login = new AgentRouterLoginService(_profiles, _checkLimiter);
     }
 
     public Task<ClaimOutcome> ClaimAsync(string profileId, bool headless,
@@ -136,7 +138,7 @@ public sealed class AgentRouterClaimFeature : IAgentRouterClaimService
         LoginCheckOutcome login;
         try
         {
-            login = await CheckLoginAsync(profileId, cancellationToken)
+            login = await CheckLoginAsync(profileId, proxy, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -152,7 +154,7 @@ public sealed class AgentRouterClaimFeature : IAgentRouterClaimService
         BalanceCheckOutcome balance;
         try
         {
-            balance = await CheckAsync(profileId, cancellationToken)
+            balance = await CheckAsync(profileId, proxy, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -168,13 +170,23 @@ public sealed class AgentRouterClaimFeature : IAgentRouterClaimService
 
     public ProfileBalanceState Read(string profileId) => _balances.Read(profileId);
 
-    public Task<BalanceCheckOutcome> CheckAsync(string profileId,
+    public Task<BalanceCheckOutcome> CheckAsync(string profileId, string? proxy,
         CancellationToken cancellationToken = default)
-        => _balances.CheckAsync(profileId, cancellationToken);
+        => _balances.CheckAsync(profileId, ParseProxy(proxy), cancellationToken);
 
-    public Task<LoginCheckOutcome> CheckLoginAsync(string profileId,
+    public Task<LoginCheckOutcome> CheckLoginAsync(string profileId, string? proxy,
         CancellationToken cancellationToken = default)
-        => _login.CheckAsync(profileId, cancellationToken);
+        => _login.CheckAsync(profileId, ParseProxy(proxy), cancellationToken);
+
+    private static ProxyEndpoint? ParseProxy(string? proxy)
+    {
+        if (proxy is null) return null;
+        if (!ProxyPoolContract.TryParse(proxy, null, out var endpoint))
+        {
+            throw new ArgumentException("Invalid Agent Router proxy.", nameof(proxy));
+        }
+        return endpoint;
+    }
 
     public void Dispose()
     {

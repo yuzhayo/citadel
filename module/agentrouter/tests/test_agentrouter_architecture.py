@@ -201,6 +201,31 @@ class SharedFolderTest(unittest.TestCase):
         self.assertEqual([], hits, "shared folder imports a feature: %s" % hits)
 
 
+class CheckProxyBoundaryTest(unittest.TestCase):
+    """The row supplies the check route; Claim must not choose from the pool."""
+
+    def test_claim_checks_do_not_read_the_proxy_pool(self):
+        hits = []
+        for path in _cs_files(os.path.join(FEATURES, "Claim")):
+            code = _strip_line_comments(_read(path))
+            if (re.search(r"\bProxyPoolContract\s*\.\s*ReadSnapshot\s*\(", code)
+                    or re.search(r"\bAgentProxyPool\b", code)):
+                hits.append(os.path.relpath(path, MODULE).replace(os.sep, "/"))
+        self.assertEqual([], hits, "checks selected their own proxy pool: %s" % hits)
+
+    def test_local_pool_does_not_read_producer_contracts(self):
+        code = _strip_line_comments(_read(os.path.join(SHARED, "AgentProxyPool.cs")))
+        self.assertNotRegex(code, r"ProxyPool(?:Health|Origin)?Contract\s*\.\s*ReadSnapshot\s*\(")
+        code = _strip_line_comments(_read(os.path.join(SHARED, "AgentProxyPoolStore.cs")))
+        self.assertNotRegex(code, r"ProxyPool(?:Health|Origin)?Contract\s*\.\s*ReadSnapshot\s*\(")
+
+    def test_source_copy_belongs_to_explicit_proxy_action(self):
+        parent = _strip_line_comments(_read(PARENT_FILES[0]))
+        self.assertNotIn("CopyCitadelPool", parent)
+        shortcuts = _strip_line_comments(_read(os.path.join(FEATURES, "Shortcuts", "ShortcutsView.xaml.cs")))
+        self.assertNotIn("CopyCitadelPool", shortcuts)
+
+
 class ParentContractTest(unittest.TestCase):
     """AGR-5: the parent speaks to features through public types only."""
 

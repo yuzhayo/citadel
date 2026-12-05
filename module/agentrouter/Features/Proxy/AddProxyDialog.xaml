@@ -1,0 +1,37 @@
+<setting:SettingDialog
+    x:Class="Module.Agentrouter.Features.Proxy.AddProxyDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:setting="clr-namespace:Citadel.Setting.Components;assembly=Citadel.Setting"
+    Title="Add proxy"
+    Width="660">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="Paste proxies, one per line" FontWeight="SemiBold" />
+            <TextBlock Margin="0,6,0,12" Style="{DynamicResource SettingBodyStyle}"
+                       Text="Use http://username:password@host:port or host:port:username:password. Raw entries default to HTTP. Saved entries stay in Agent Router when you Reload from Citadel." />
+        </StackPanel>
+        <setting:SettingField x:Name="ProxyInput" Grid.Row="1" Height="240"
+                              AcceptsReturn="True" TextWrapping="NoWrap"
+                              VerticalContentAlignment="Top"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Auto"
+                              Placeholder="Paste your proxy list here"
+                              AutomationProperties.Name="Proxy list, one proxy per line" />
+        <TextBlock x:Name="ValidationText" Grid.Row="2" Margin="0,10,0,0"
+                   MaxHeight="100" TextWrapping="Wrap" Foreground="{DynamicResource Body}"
+                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <setting:SettingButton x:Name="SaveButton" Content="Save" IsEnabled="False"
+                                   Click="SaveButton_Click" AutomationProperties.Name="Save proxies" />
+            <setting:SettingButton x:Name="CancelButton" Content="Cancel" IsCancel="True" Margin="8,0,0,0"
+                                   AutomationProperties.Name="Cancel adding proxies" />
+        </StackPanel>
+    </Grid>
+</setting:SettingDialog>

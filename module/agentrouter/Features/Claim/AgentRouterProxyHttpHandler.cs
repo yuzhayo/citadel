@@ -7,12 +7,12 @@ using CitadelBridge;
 
 namespace Module.Agentrouter.Features.Claim;
 
-/// <summary>Creates HTTP clients over leased HTTP(S), SOCKS4, or SOCKS5 endpoints.</summary>
+/// <summary>Creates HTTP clients over the row's HTTP(S), SOCKS4, or SOCKS5 endpoint.</summary>
 internal static class AgentRouterProxyHttpHandler
 {
     public static SocketsHttpHandler Create(ProxyEndpoint? proxy)
     {
-        var handler = new SocketsHttpHandler();
+        var handler = new SocketsHttpHandler { UseProxy = false };
         if (proxy is null)
         {
             return handler;

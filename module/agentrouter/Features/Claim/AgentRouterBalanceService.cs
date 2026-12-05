@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http;
+using CitadelBridge;
 
 namespace Module.Agentrouter.Features.Claim;
 
@@ -36,10 +37,9 @@ public sealed record BalanceCheckOutcome(
 /// Fetches one profile's balance and stores it in that profile's run JSON.
 ///
 /// <para>The authenticated GET uses credentials the claim flow already
-/// captured (the panel PAT plus the account id). It first tries up to five
-/// exclusively leased pool proxies, then falls back to a direct request if no
-/// proxy returns a usable API response. It opens no browser and takes no
-/// profile lock.</para>
+/// captured (the panel PAT plus the account id). It uses the proxy selected
+/// on the row, or a direct connection when that selection is No proxy. It
+/// opens no browser and takes no profile lock.</para>
 ///
 /// <para>A failed get is reported and NOT stored: the number on screen is the
 /// last thing the gateway actually said, and a timeout says nothing about it.
@@ -49,16 +49,16 @@ internal sealed class AgentRouterBalanceService : IDisposable
 {
     private const string BaseAddress = "https://agentrouter.org";
     private readonly AgentRouterRunProfileStore _profiles;
-    private readonly AgentRouterProxyManager _proxyManager;
+    private readonly AgentRouterCheckLimiter _checkLimiter;
     private readonly AgentRouterBalanceProbe _probe;
     private int _disposed;
 
     public AgentRouterBalanceService(
         AgentRouterRunProfileStore profiles,
-        AgentRouterProxyManager proxyManager)
+        AgentRouterCheckLimiter checkLimiter)
     {
         _profiles = profiles;
-        _proxyManager = proxyManager;
+        _checkLimiter = checkLimiter;
         _probe = new AgentRouterBalanceProbe(BaseAddress);
     }
 
@@ -76,7 +76,8 @@ internal sealed class AgentRouterBalanceService : IDisposable
 
     /// <summary>Fetches the balance and, on success, writes it to the JSON.</summary>
     public async Task<BalanceCheckOutcome> CheckAsync(
-        string profileId, CancellationToken cancellationToken = default)
+        string profileId, ProxyEndpoint? proxy,
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(
             Volatile.Read(ref _disposed) != 0, this);
@@ -103,41 +104,11 @@ internal sealed class AgentRouterBalanceService : IDisposable
                 0);
         }
 
-        using var checkSlot = await _proxyManager
+        using var checkSlot = await _checkLimiter
             .EnterCheckAsync(cancellationToken).ConfigureAwait(false);
-        using var lease = await _proxyManager
-            .AcquireAsync(cancellationToken).ConfigureAwait(false);
-
-        BalanceProbeResult? probe = null;
-        foreach (var endpoint in lease.Endpoints)
-        {
-            probe = await _probe
-                .ProbeAsync(profile.Pat, userId, endpoint, cancellationToken)
-                .ConfigureAwait(false);
-            if (probe.ProxyUsable)
-            {
-                lease.MarkSuccess(endpoint);
-            }
-            else
-            {
-                lease.MarkFailure(endpoint);
-            }
-
-            if (probe.State is BalanceProbeState.Ok or BalanceProbeState.Rejected)
-            {
-                break;
-            }
-        }
-
-        if (probe?.State is not (BalanceProbeState.Ok or BalanceProbeState.Rejected))
-        {
-            probe = await _probe
-                .ProbeAsync(profile.Pat, userId, proxy: null, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        probe ??= BalanceProbeResult.Fail(
-            BalanceProbeState.Unreachable, "no proxy attempt was made");
+        var probe = await _probe
+            .ProbeAsync(profile.Pat, userId, proxy, cancellationToken)
+            .ConfigureAwait(false);
 
         if (probe.State != BalanceProbeState.Ok)
         {

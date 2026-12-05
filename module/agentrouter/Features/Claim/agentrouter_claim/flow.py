@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ._lib import (
-    NOTICE_WATCHER_JS, OUT_DIR, SESSION_LIVE, dismiss_notice, free_lock,
+    NOTICE_WATCHER_JS, OUT_DIR, SESSION_LIVE, browser_proxy_options, dismiss_notice, free_lock,
     load_profile_json, log,
     mask_secret, read_status, read_table, safe_id, save_profile_json,
     session_state, visible_first, visible_texts, wait_for, write_status,
@@ -330,6 +330,23 @@ def _close_popup_verified(popup) -> bool:
         return False
 
 
+# The Usage log's System row is the visible record of today's check-in; its
+# Details cell carries the same text the API log returns.
+_CHECKIN_TEXT = "签到成功"
+_REWARD_PATTERN = re.compile(r"[$\uFF04]\s*(\d+(?:\.\d+)?)")
+
+
+def _checkin_row(page):
+    """The Usage log row that records the check-in, or None."""
+    rows = page.locator("tr", has_text=_CHECKIN_TEXT)
+    return rows.first.inner_text() if rows.count() else None
+
+
+def _checkin_reward(text: str) -> str | None:
+    match = _REWARD_PATTERN.search(text or "")
+    return match.group(1) if match else None
+
+
 def run_inline(row: dict, headless: bool = False, proxy: str | None = None) -> int:
     """InlineStrategy: ONE browser, seven steps, one evidence trail."""
     profile_id = row["profileId"]
@@ -350,7 +367,7 @@ def run_inline(row: dict, headless: bool = False, proxy: str | None = None) -> i
             user_data_dir=row["profileDir"],
             humanize=True,
             os="windows",
-            **({"proxy": {"server": proxy}} if proxy else {}),
+            **({"proxy": browser_proxy_options(proxy)} if proxy else {}),
         ) as context:
             # Install the notice watcher for every page, including OAuth tabs.
             context.add_init_script(script=NOTICE_WATCHER_JS)
@@ -598,6 +615,34 @@ def run_inline(row: dict, headless: bool = False, proxy: str | None = None) -> i
                 save_profile_json(profile_id, flow.data)
                 flow.record("capture-pat", True,
                             f"saved {mask_secret(value)}")
+
+            # --- step 6b: daily check-in row ------------------------------
+            # Usage log records the System check-in only after the server
+            # books it (10-30s after login). Wait for that row before the
+            # final quit so the session survives long enough to confirm it.
+            flow.check("checkin")
+            flow.clear_notice()
+            page.get_by_text("Usage log").first.click(timeout=T_MENU_MS)
+            page.wait_for_selector("#logType", timeout=T_ROUTE_MS)
+            page.locator("#logType").click(timeout=T_MENU_MS)
+            # The option list is a portal outside #logType. Its ids come from
+            # the combobox's own aria-activedescendant and follow the fixed
+            # order: All, Recharge, Consume, Manage, System, mistake.
+            page.locator("#logType-option-4").click(timeout=T_MENU_MS)
+            page.wait_for_function(
+                """() => {
+                    const el = document.querySelector(
+                        '#logType .semi-select-selection-text');
+                    return el !== null && el.textContent.trim() === 'System';
+                }""",
+                timeout=T_MENU_MS)
+            row_text = wait_for(page, lambda: _checkin_row(page), 40)
+            checkin_detail = "row not observed"
+            if row_text:
+                reward = _checkin_reward(row_text)
+                checkin_detail = "row found" + (
+                    f" · ${reward}" if reward else "")
+            flow.record("checkin", True, checkin_detail)
 
             # --- step 7: final quit ---------------------------------------
             flow.check("final-quit")

@@ -17,21 +17,20 @@ public sealed record LoginCheckOutcome(string State, string Detail)
 internal sealed class AgentRouterLoginService : IDisposable
 {
     private const string BaseAddress = "https://agentrouter.org";
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(3);
     private readonly AgentRouterRunProfileStore _profiles;
-    private readonly AgentRouterProxyManager _proxyManager;
+    private readonly AgentRouterCheckLimiter _checkLimiter;
     private int _disposed;
 
     public AgentRouterLoginService(
         AgentRouterRunProfileStore profiles,
-        AgentRouterProxyManager proxyManager)
+        AgentRouterCheckLimiter checkLimiter)
     {
         _profiles = profiles;
-        _proxyManager = proxyManager;
+        _checkLimiter = checkLimiter;
     }
 
     public async Task<LoginCheckOutcome> CheckAsync(
-        string profileId, CancellationToken cancellationToken = default)
+        string profileId, ProxyEndpoint? proxy, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var profile = _profiles.Read(profileId);
@@ -45,29 +44,10 @@ internal sealed class AgentRouterLoginService : IDisposable
         var localDate = localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var start = new DateTimeOffset(localNow.Date, localNow.Offset).ToUnixTimeSeconds();
         var end = localNow.ToUnixTimeSeconds();
-        using var checkSlot = await _proxyManager
+        using var checkSlot = await _checkLimiter
             .EnterCheckAsync(cancellationToken).ConfigureAwait(false);
-        using var lease = await _proxyManager
-            .AcquireAsync(cancellationToken).ConfigureAwait(false);
-
-        LoginLookup? lookup = null;
-        foreach (var endpoint in lease.Endpoints)
-        {
-            lookup = await RequestAsync(profile.Pat, userId, localDate, start, end,
-                endpoint, cancellationToken).ConfigureAwait(false);
-            if (lookup.ProxyUsable)
-            {
-                lease.MarkSuccess(endpoint);
-                break;
-            }
-            lease.MarkFailure(endpoint);
-        }
-
-        if (lookup is null || !lookup.ProxyUsable)
-        {
-            lookup = await RequestAsync(profile.Pat, userId, localDate, start, end,
-                null, cancellationToken).ConfigureAwait(false);
-        }
+        var lookup = await RequestAsync(profile.Pat, userId, localDate, start, end,
+            proxy, cancellationToken).ConfigureAwait(false);
 
         var snapshot = new LoginSnapshot(
             lookup.Success,
@@ -90,7 +70,7 @@ internal sealed class AgentRouterLoginService : IDisposable
         ProxyEndpoint? proxy, CancellationToken cancellationToken)
     {
         using var handler = AgentRouterProxyHttpHandler.Create(proxy);
-        using var client = new HttpClient(handler) { Timeout = RequestTimeout };
+        using var client = new HttpClient(handler);
         var uri = $"{BaseAddress}/api/log/self?p=1&page_size=100&type=0"
             + "&token_name=&model_name="
             + $"&start_timestamp={start.ToString(CultureInfo.InvariantCulture)}"

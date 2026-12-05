@@ -59,7 +59,6 @@ internal sealed record BalanceProbeResult(
 internal sealed class AgentRouterBalanceProbe
 {
     private const string SelfEndpoint = "/api/user/self";
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(3);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -86,7 +85,7 @@ internal sealed class AgentRouterBalanceProbe
         }
 
         using var handler = AgentRouterProxyHttpHandler.Create(proxy);
-        using var http = new HttpClient(handler) { Timeout = RequestTimeout };
+        using var http = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Get, _baseAddress + SelfEndpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pat);
         request.Headers.Add("New-API-User", userId.ToString(

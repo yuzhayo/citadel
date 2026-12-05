@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\module\sharedLogic\cs\ProxyPoolContract.cs" />
+    <Compile Include="..\..\module\sharedLogic\cs\ProxyPoolHealthContract.cs" />
+    <Compile Include="..\..\module\sharedLogic\cs\ProxyPoolOriginContract.cs" />
+    <Compile Include="..\..\module\agentrouter\sharedLogic\AgentProxyPool.cs" />
+    <Compile Include="..\..\module\agentrouter\sharedLogic\AgentProxyPoolStore.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Proxy\AgentProxyImportService.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterProxyHttpHandler.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterCheckLimiter.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterBalanceProbe.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterBalanceService.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterLoginService.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterRunProfile.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Shortcuts\OpenCodeProviderStore.cs" />
+  </ItemGroup>
+</Project>

@@ -52,8 +52,8 @@ public partial class AgentrouterView : UserControl
             return;
         }
 
-        // The pool is written by the Proxy citizen; re-read it whenever its
-        // tab comes forward so the table never shows a superseded commit.
+        // Tab changes refresh Agent Router's local data. Copying the producer's
+        // committed pool belongs exclusively to the Proxy feature's Reload action.
         if (ReferenceEquals(WorkspaceTabs.SelectedItem, ProxyPanel))
         {
             _proxyView.Reload();
