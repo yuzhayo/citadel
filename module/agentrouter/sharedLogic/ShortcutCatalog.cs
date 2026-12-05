@@ -138,6 +138,36 @@ internal sealed class ShortcutCatalog
         }
     }
 
+    /// <summary>
+    /// Save the OpenCode provider this row injects into. The choice is a
+    /// pointer like the proxy, so it survives a restart and is reloaded with
+    /// the rest of the row.
+    /// </summary>
+    public void SetOpenCodeProvider(string profileId, string selectedProvider)
+    {
+        if (!IsSafeProfileId(profileId))
+        {
+            throw new InvalidOperationException("nama profile tidak sah");
+        }
+
+        ArgumentNullException.ThrowIfNull(selectedProvider);
+        lock (_sync)
+        {
+            var entries = LoadUnlocked().ToList();
+            var index = entries.FindIndex(entry => SameId(entry.ProfileId, profileId));
+            if (index < 0)
+            {
+                return;
+            }
+
+            entries[index] = entries[index] with
+            {
+                SelectedOpenCodeProvider = selectedProvider,
+            };
+            SaveUnlocked(entries);
+        }
+    }
+
     private static bool SameId(string left, string right)
         => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 

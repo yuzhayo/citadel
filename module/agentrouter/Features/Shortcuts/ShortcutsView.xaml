@@ -89,6 +89,7 @@
                                                     CanUserSort="True"
                                                     SortMemberPath="Account"
                                                     SortDirection="Ascending"
+                                                    setting:SettingTable.ColumnKey="profile"
                                                     MinWidth="180">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -102,6 +103,7 @@
 
                             <DataGridTemplateColumn Header="KEY"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="key"
                                                     Width="180">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -130,6 +132,7 @@
                             <DataGridTextColumn Header="User ID"
                                                 Binding="{Binding UserIdDisplay}"
                                                 SortMemberPath="UserIdSort"
+                                                setting:SettingTable.ColumnKey="user-id"
                                                 Width="100">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
@@ -141,6 +144,7 @@
                             <DataGridTemplateColumn Header="Balance"
                                                     CanUserSort="True"
                                                     SortMemberPath="BalanceSort"
+                                                    setting:SettingTable.ColumnKey="balance"
                                                     Width="130">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -154,6 +158,7 @@
 
                             <DataGridTemplateColumn Header="Check balance"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="check-balance"
                                                     Width="150">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -169,6 +174,7 @@
 
                             <DataGridTemplateColumn Header="Check login"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="check-login"
                                                     Width="140">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -185,6 +191,7 @@
 
                             <DataGridTemplateColumn Header="Login"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="login"
                                                     Width="80">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -200,13 +207,16 @@
 
                             <DataGridTemplateColumn Header="Proxy"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="proxy"
                                                     Width="220">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                                 <ComboBox ItemsSource="{Binding ProxyChoices}"
-                                                  SelectedItem="{Binding SelectedProxy, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  SelectedValuePath="Value"
+                                                  SelectedValue="{Binding SelectedProxy, Mode=TwoWay}"
                                                   SelectionChanged="ProxySelection_SelectionChanged"
-                                                  ToolTip="{Binding SelectedProxy}"
+                                                  ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}"
                                                   Style="{DynamicResource SettingComboBoxStyle}"
                                                   AutomationProperties.Name="Proxy selection" />
                                     </DataTemplate>
@@ -215,6 +225,7 @@
 
                             <DataGridTemplateColumn Header="Claim"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="claim"
                                                     Width="110">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -226,24 +237,59 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <DataGridTemplateColumn Header="Inject"
+                            <DataGridTemplateColumn Header="Claude Code"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="claude-code"
                                                     Width="110">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <setting:SettingButton Content="Inject"
+                                        <setting:SettingButton Content="Claude Code"
                                                                Tag="{Binding}"
                                                                IsEnabled="{Binding HasApiKey}"
                                                                Click="InjectButton_Click"
-                                                               ToolTip="Write this row's API key to Claude settings"
+                                                               ToolTip="Write this row's API key to Claude Code settings"
                                                                ToolTipService.ShowOnDisabled="True"
-                                                               AutomationProperties.Name="Inject this profile into Claude settings" />
+                                                               AutomationProperties.Name="Inject this profile into Claude Code settings" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <DataGridTemplateColumn Header="opencode"
+                                                    CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="opencode"
+                                                    Width="205">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center">
+                                            <ComboBox ItemsSource="{Binding OpenCodeChoices}"
+                                                      DisplayMemberPath="Label"
+                                                      SelectedValuePath="Id"
+                                                      SelectedValue="{Binding SelectedOpenCodeProvider, Mode=TwoWay}"
+                                                      SelectionChanged="OpenCodeSelection_SelectionChanged"
+                                                      setting:SettingComboBoxChrome.ShowChevron="False"
+                                                      MinWidth="110"
+                                                      Width="110"
+                                                      ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}"
+                                                      Style="{DynamicResource SettingComboBoxStyle}"
+                                                      AutomationProperties.Name="OpenCode provider selection" />
+                                            <setting:SettingButton Content="Confirm"
+                                                                   Tag="{Binding}"
+                                                                   Margin="4,0,0,0"
+                                                                   IsEnabled="{Binding HasApiKey}"
+                                                                   Click="OpenCodeConfirmButton_Click"
+                                                                   ToolTip="Write this row's API key to the selected OpenCode provider"
+                                                                   ToolTipService.ShowOnDisabled="True"
+                                                                   AutomationProperties.Name="Confirm key for the selected OpenCode provider" />
+                                        </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
                             <DataGridTemplateColumn Header="Action"
                                                     CanUserSort="False"
+                                                    setting:SettingTable.ColumnKey="action"
                                                     MinWidth="110">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>

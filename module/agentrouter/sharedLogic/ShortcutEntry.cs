@@ -11,4 +11,5 @@ namespace Module.Agentrouter.SharedLogic;
 internal sealed record ShortcutEntry(
     string ProfileId,
     DateTimeOffset AddedAtUtc,
-    string? SelectedProxy = null);
+    string? SelectedProxy = null,
+    string? SelectedOpenCodeProvider = null);

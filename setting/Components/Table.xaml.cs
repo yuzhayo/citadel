@@ -64,6 +64,29 @@ public sealed partial class SettingTable : UserControl
             typeof(SettingTable),
             new FrameworkPropertyMetadata(HorizontalAlignment.Stretch));
 
+    /// <summary>
+    /// A stable identity for one column, used when the saved table layout is
+    /// matched back to the live columns.
+    ///
+    /// <para>Without it the identity is the column's position plus its header
+    /// text. Both can change for reasons unrelated to the operator's choice —
+    /// inserting a column shifts every later index, and a header that carries a
+    /// date or a counter changes on its own. A column with an explicit key keeps
+    /// its saved width across both.</para>
+    /// </summary>
+    public static readonly DependencyProperty ColumnKeyProperty =
+        DependencyProperty.RegisterAttached(
+            "ColumnKey",
+            typeof(string),
+            typeof(SettingTable),
+            new FrameworkPropertyMetadata(null));
+
+    public static string? GetColumnKey(DependencyObject target) =>
+        (string?)target.GetValue(ColumnKeyProperty);
+
+    public static void SetColumnKey(DependencyObject target, string? value) =>
+        target.SetValue(ColumnKeyProperty, value);
+
     public static readonly DependencyProperty HeaderHorizontalContentAlignmentProperty =
         DependencyProperty.Register(
             nameof(HeaderHorizontalContentAlignment),
@@ -299,8 +322,14 @@ public sealed partial class SettingTable : UserControl
         }
     }
 
+    /// <summary>
+    /// The saved-layout identity of one column. An explicit key wins; otherwise
+    /// the legacy index + sort path + header is used.
+    /// </summary>
     private static string ColumnKey(DataGridColumn column, int index) =>
-        $"{index}|{column.SortMemberPath}|{column.Header}";
+        GetColumnKey(column) is { Length: > 0 } explicitKey
+            ? explicitKey
+            : $"{index}|{column.SortMemberPath}|{column.Header}";
 
     private static DataGridLength? RestoredWidth(TableColumnPreference preference)
     {

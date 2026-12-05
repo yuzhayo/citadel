@@ -12,7 +12,7 @@ interaction behavior.
 | Shared item | Behavior owned in `setting/Components` |
 |---|---|
 | `SettingButton` | centered label, content-fit action/table placement, hover/press/focus/disabled states |
-| `SettingField` | left-aligned text and placeholder, vertical centering, focus border, disabled state |
+| `SettingField` | left-aligned text and placeholder, vertical centering, focus border, disabled state; opt-in multiline input, wrapping and scroll-bar visibility with existing single-line defaults preserved |
 | `SettingEditableCombo` | editable shared field with a shared dropdown/history list, focus border, disabled state |
 | `SettingPasswordField` | the same input alignment/focus/disabled behavior without exposing the password as a dependency property |
 | `SettingToggle` | centered track/label, mouse/focus/disabled states, two-state keyboard behavior |
@@ -157,6 +157,11 @@ No per-screen scrollbar templates. Behavior consistent across app.
 - `SettingTable` persists column width, display order, and active sort. Shared
   tabs, toggles, ComboBox selectors, and explicitly keyed `SettingField`
   controls persist their selected/value state.
+- A saved column layout is matched back to the live columns by identity. The
+  default identity is the column's index, sort path, and header text, which
+  changes whenever a column is inserted or a header carries a date or counter.
+  A column that declares `SettingTable.ColumnKey` keeps its saved width across
+  those changes. Columns without one keep the legacy behavior.
 - A feature-owned composite may implement `IUiPreferenceControl` and still own
   its serialization semantics. MangaReader checkbox filters use this contract;
   the shared layer sees only an opaque short string.

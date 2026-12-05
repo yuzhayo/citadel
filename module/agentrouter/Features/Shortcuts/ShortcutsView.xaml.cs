@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text;
@@ -27,10 +28,14 @@ public partial class ShortcutsView : UserControl, IDisposable
     private readonly ShortcutCatalog _catalog;
     private readonly AgentProxyPool _pool;
     private readonly IAgentRouterClaimService _claims;
+    private readonly OpenCodeProviderStore _openCode = new();
     private readonly ObservableCollection<ShortcutRow> _rows = [];
     private readonly DataGridTemplateColumn? _loginColumn;
     private readonly DispatcherTimer _dateTimer;
     private string _loginHeaderDate = string.Empty;
+
+    /// <summary>Header format for the Login column: day, month, year.</summary>
+    private const string HeaderDateFormat = "dd-MM-yyyy";
     private bool _disposed;
     private bool _claimAllRunning;
     private bool _claimRunning;
@@ -69,16 +74,14 @@ public partial class ShortcutsView : UserControl, IDisposable
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var shortcuts = _catalog.Load();
             _pool.Reload();
-            var proxyChoices = new[] { "No proxy", "Random" }
-                .Concat(_pool.Rows.Select(row => row.Endpoint.Canonical))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+            var openCodeChoices = _openCode.Discover();
 
             _rows.Clear();
-            var today = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            var today = DateTime.Now.ToString(
+                HeaderDateFormat, System.Globalization.CultureInfo.InvariantCulture);
             if (_loginColumn is not null)
             {
-                _loginColumn.Header = $"Login · {today}";
+                _loginColumn.Header = today;
             }
             _loginHeaderDate = today;
             foreach (var entry in shortcuts)
@@ -92,13 +95,14 @@ public partial class ShortcutsView : UserControl, IDisposable
                     entry.ProfileId,
                     available.Contains(entry.ProfileId),
                     entry.AddedAtUtc,
-                    proxyChoices,
-                    !string.IsNullOrWhiteSpace(entry.SelectedProxy)
-                        && proxyChoices.Contains(entry.SelectedProxy, StringComparer.Ordinal)
-                            ? entry.SelectedProxy : "No proxy")
+                    _pool.Choices(entry.SelectedProxy),
+                    !string.IsNullOrWhiteSpace(entry.SelectedProxy) ? entry.SelectedProxy : "No proxy")
                 {
                     UserId = state.UserId,
                     ApiKey = state.ApiKey,
+                    OpenCodeChoices = openCodeChoices,
+                    SelectedOpenCodeProvider = ResolveOpenCodeSelection(
+                        entry.SelectedOpenCodeProvider, openCodeChoices),
                     HasPat = state.HasPat,
                     Balance = state.Balance,
                     Login = state.Login,
@@ -129,7 +133,7 @@ public partial class ShortcutsView : UserControl, IDisposable
     private void DateTimer_Tick(object? sender, EventArgs e)
     {
         var today = DateTime.Now.ToString(
-            "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            HeaderDateFormat, System.Globalization.CultureInfo.InvariantCulture);
         if (!string.Equals(today, _loginHeaderDate, StringComparison.Ordinal))
         {
             Refresh();
@@ -250,13 +254,15 @@ public partial class ShortcutsView : UserControl, IDisposable
     private async void CheckAllBalanceButton_Click(object sender, RoutedEventArgs e)
     {
         if (_disposed) return;
-        await RunCheckAllAsync("balance", row => _claims.CheckAsync(row.ProfileId));
+        await RunCheckAllAsync("balance", row => _claims.CheckAsync(
+            row.ProfileId, ResolveProxy(row.SelectedProxy)));
     }
 
     private async void CheckAllLoginButton_Click(object sender, RoutedEventArgs e)
     {
         if (_disposed) return;
-        await RunCheckAllAsync("login", row => _claims.CheckLoginAsync(row.ProfileId));
+        await RunCheckAllAsync("login", row => _claims.CheckLoginAsync(
+            row.ProfileId, ResolveProxy(row.SelectedProxy)));
     }
 
     private async Task RunCheckAllAsync<T>(
@@ -359,7 +365,16 @@ public partial class ShortcutsView : UserControl, IDisposable
         // Literal: ON shows the browser, OFF hides it. Nothing flips it once
         // the run has started.
         var headless = ShowBrowserToggle.IsChecked != true;
-        var proxy = ResolveProxy(row.SelectedProxy);
+        string? proxy;
+        try
+        {
+            proxy = ResolveProxy(row.SelectedProxy);
+        }
+        catch (InvalidOperationException ex)
+        {
+            SetStatus(ex.Message);
+            return;
+        }
         _claimRunning = true;
         _claimStopRequested = false;
         StopClaimButton.IsEnabled = true;
@@ -414,22 +429,7 @@ public partial class ShortcutsView : UserControl, IDisposable
     }
 
     private string? ResolveProxy(string selection)
-    {
-        if (selection.Equals("No proxy", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        if (selection.Equals("Random", StringComparison.OrdinalIgnoreCase))
-        {
-            var rows = _pool.Rows;
-            return rows.Count == 0
-                ? null
-                : rows[Random.Shared.Next(rows.Count)].Endpoint.Canonical;
-        }
-
-        return selection;
-    }
+        => _pool.Resolve(selection);
 
     /// <summary>
     /// Fetches one row's balance and stores it in the profile's run JSON.
@@ -450,7 +450,8 @@ public partial class ShortcutsView : UserControl, IDisposable
         SetStatus($"Checking balance for {row.Account}…");
         try
         {
-            var outcome = await _claims.CheckAsync(row.ProfileId);
+            var outcome = await _claims.CheckAsync(
+                row.ProfileId, ResolveProxy(row.SelectedProxy));
             SetStatus($"{row.Account}: {outcome.Describe()}");
         }
         catch (Exception ex)
@@ -479,7 +480,8 @@ public partial class ShortcutsView : UserControl, IDisposable
         SetStatus($"Checking login for {row.Account}…");
         try
         {
-            var outcome = await _claims.CheckLoginAsync(row.ProfileId);
+            var outcome = await _claims.CheckLoginAsync(
+                row.ProfileId, ResolveProxy(row.SelectedProxy));
             SetStatus($"{row.Account}: {outcome.Describe()}");
         }
         catch (Exception ex)
@@ -494,10 +496,45 @@ public partial class ShortcutsView : UserControl, IDisposable
         Refresh();
     }
 
+    /// <summary>
+    /// The stored provider wins when it still exists in the config. A provider
+    /// the operator removed from opencode.json falls back to the first one.
+    /// </summary>
+    private static string ResolveOpenCodeSelection(string? saved,
+        IReadOnlyList<OpenCodeProviderChoice> choices)
+    {
+        if (!string.IsNullOrWhiteSpace(saved)
+            && choices.Any(choice => string.Equals(
+                choice.Id, saved, StringComparison.Ordinal)))
+        {
+            return saved;
+        }
+        return choices.FirstOrDefault()?.Id ?? string.Empty;
+    }
+
+    private void OpenCodeSelection_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_disposed || sender is not ComboBox { DataContext: ShortcutRow row } combo
+            || combo.SelectedValue is not string selected)
+        {
+            return;
+        }
+
+        row.SelectedOpenCodeProvider = selected;
+        try
+        {
+            _catalog.SetOpenCodeProvider(row.ProfileId, selected);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("OpenCode provider selection could not be saved: " + ex.Message);
+        }
+    }
+
     private void ProxySelection_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_disposed || sender is not ComboBox { DataContext: ShortcutRow row } combo
-            || combo.SelectedItem is not string selected)
+            || combo.SelectedValue is not string selected)
         {
             return;
         }
@@ -611,6 +648,47 @@ public partial class ShortcutsView : UserControl, IDisposable
                     // The original settings file remains untouched if cleanup fails.
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Writes this row's API key into the selected AgentRouter provider in the
+    /// user-global OpenCode config. The store owns the file; this only adapts
+    /// the button click and reports the result.
+    /// </summary>
+    private void OpenCodeConfirmButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_disposed || sender is not FrameworkElement { Tag: ShortcutRow row })
+        {
+            return;
+        }
+
+        if (!row.HasApiKey)
+        {
+            SetStatus($"{row.Account}: no API key captured yet — Claim it first.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(row.SelectedOpenCodeProvider))
+        {
+            SetStatus($"{row.Account}: no AgentRouter provider in opencode.json.");
+            return;
+        }
+
+        try
+        {
+            if (_openCode.TrySetApiKey(
+                    row.SelectedOpenCodeProvider, row.ApiKey, out var error))
+            {
+                SetStatus($"{row.Account}: OpenCode key set for {row.SelectedOpenCodeProvider}.");
+            }
+            else
+            {
+                SetStatus($"OpenCode inject failed: {error}");
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("OpenCode inject failed: " + ex.Message);
         }
     }
 

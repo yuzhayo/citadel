@@ -20,7 +20,7 @@ namespace Module.Agentrouter.Features.Shortcuts;
 internal sealed class ShortcutRow
 {
     public ShortcutRow(string profileId, bool exists, DateTimeOffset? addedAtUtc,
-        IReadOnlyList<string> proxyChoices, string selectedProxy)
+        IReadOnlyList<AgentProxyChoice> proxyChoices, string selectedProxy)
     {
         ProfileId = profileId;
         Exists = exists;
@@ -113,9 +113,15 @@ internal sealed class ShortcutRow
     /// <summary>Gmail address, or the profile folder name when none is saved.</summary>
     public string Account { get; }
 
-    public IReadOnlyList<string> ProxyChoices { get; }
+    public IReadOnlyList<AgentProxyChoice> ProxyChoices { get; }
 
     public string SelectedProxy { get; set; }
+
+    /// <summary>AgentRouter providers discovered from the global OpenCode config.</summary>
+    public IReadOnlyList<OpenCodeProviderChoice> OpenCodeChoices { get; init; } = [];
+
+    /// <summary>Provider id chosen by this row's opencode column.</summary>
+    public string SelectedOpenCodeProvider { get; set; } = string.Empty;
 
     /// <summary>Ready · Missing</summary>
     public string Status => Exists ? "Ready" : "Missing";
