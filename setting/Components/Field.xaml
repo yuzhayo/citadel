@@ -8,6 +8,13 @@
     Foreground="{DynamicResource Fg}"
     HorizontalContentAlignment="Left"
     VerticalContentAlignment="Center">
+    <Control.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="ScrollBar.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Control.Resources>
     <Control.Template>
         <ControlTemplate TargetType="{x:Type local:SettingField}">
             <Border
@@ -27,6 +34,10 @@
                         VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                         Visibility="Collapsed" />
                     <TextBox
+                        AcceptsReturn="{TemplateBinding AcceptsReturn}"
+                        TextWrapping="{TemplateBinding TextWrapping}"
+                        VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"
+                        HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
                         Background="{DynamicResource TransparentBrush}"
                         BorderThickness="0"
                         CaretBrush="{DynamicResource Fg}"
@@ -34,7 +45,12 @@
                         HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                         Padding="0"
                         Text="{Binding Text, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                        VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                        VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}">
+                        <TextBox.Resources>
+                            <Style TargetType="{x:Type ScrollViewer}"
+                                   BasedOn="{StaticResource SettingScrollViewerStyle}" />
+                        </TextBox.Resources>
+                    </TextBox>
                 </Grid>
             </Border>
             <ControlTemplate.Triggers>

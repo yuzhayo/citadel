@@ -21,6 +21,39 @@ namespace Citadel.Uia;
 public class SharedComponentBehaviorTests
 {
     [Fact]
+    public void Field_MultilineIsOptInAndPreservesPastedLines()
+    {
+        Sta.Run(() =>
+        {
+            var plain = Arrange(new SettingField { Width = 280, Height = 40 });
+            Assert.False(Descendant<TextBox>(plain).AcceptsReturn);
+            Assert.Equal(TextWrapping.NoWrap, Descendant<TextBox>(plain).TextWrapping);
+
+            var field = Arrange(new SettingField
+            {
+                Width = 280,
+                Height = 120,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalContentAlignment = VerticalAlignment.Top,
+            });
+            var editor = Descendant<TextBox>(field);
+            var text = string.Join("\r\n", Enumerable.Range(1, 58).Select(i => $"host.test:8080:user{i}:password{i}"));
+            editor.Text = text;
+            Arrange(field);
+            Assert.True(editor.AcceptsReturn);
+            Assert.Equal(text, field.Text);
+            Assert.Equal(58, field.Text.Split("\r\n").Length);
+            Assert.Equal(ScrollBarVisibility.Auto, editor.VerticalScrollBarVisibility);
+            Assert.True(Descendant<ScrollViewer>(editor).ScrollableHeight > 0);
+            field.IsEnabled = false;
+            Assert.False(editor.IsEnabled);
+        });
+    }
+
+    [Fact]
     public void Field_TextAndPlaceholder_AreLeftAndVerticallyCentered()
     {
         Sta.Run(() =>
