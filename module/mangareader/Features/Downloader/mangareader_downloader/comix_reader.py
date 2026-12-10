@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from providers import PyhostError
 
-from .browser import MAX_PAGE_BYTES, _contained_target, _require_http_url, _timeout_ms
+from .browser import MAX_PAGE_BYTES, _contained_target, _require_http_url, _timeout_ms, _wait_for_application_page
 
 
 READER_SLOTS = "main.rpage-main .rpage-page"
@@ -21,6 +21,55 @@ def _chapter_location(url):
     if parsed.scheme != "https" or parsed.netloc != "comix.ws" or not READER_PATH.fullmatch(parsed.path):
         raise PyhostError("BAD_CHAPTER_READER", "Invalid Comix reader location.")
     return parsed.path
+
+
+async def read_manifest(host, message):
+    """Resolve a stored chapter ID in a temporary tab of the active session."""
+    session = host.get_session(message.get("session"))
+    context = session.get("ctx")
+    if context is None:
+        raise PyhostError("CHAPTER_READER_CLOSED", "Comix browser is no longer open.")
+
+    hid, chapter_id, number = (message.get(key) for key in ("title_hid", "chapter_id", "chapter_number"))
+    for value, pattern in ((hid, r"[a-zA-Z0-9]+"), (chapter_id, r"[0-9]+"), (number, r"[0-9]+(?:\.[0-9]+)?")):
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise PyhostError("BAD_CHAPTER_READER", "The saved Comix job does not contain a valid chapter identity.")
+
+    # Comix resolves this public ID-based address to its canonical reader link.
+    # The title slug is not stored on older Queue jobs.
+    url = f"https://comix.ws/title/{hid}-reader/{chapter_id}-chapter-{number}"
+    timeout = _timeout_ms(message, 40000)
+    page = None
+    try:
+        async with asyncio.timeout(timeout / 1000):
+            page = await context.new_page()
+            document = await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+            if document is None or not document.ok:
+                status = document.status if document is not None else "unknown"
+                raise PyhostError("CHAPTER_READER_HTTP", f"Comix reader returned HTTP {status}.")
+            await _wait_for_application_page(page, timeout)
+            _chapter_location(page.url)
+            slots = page.locator(READER_SLOTS)
+            await slots.first.wait_for(state="attached", timeout=timeout)
+            model = await page.evaluate(r"""() =>
+                JSON.parse(document.querySelector('#initial-data')?.textContent || '{}').read || null
+            """)
+            title_id = message.get("title_id")
+            if (not isinstance(model, dict) or model.get("mangaHid") != hid
+                    or str(model.get("chapterId")) != chapter_id
+                    or (isinstance(title_id, str) and title_id.isdecimal()
+                        and str(model.get("mangaId")) != title_id)):
+                raise PyhostError("BAD_CHAPTER_READER", "Comix opened a different chapter than the selected Queue job.")
+            return {"url": page.url, "page_count": await slots.count()}
+    except PyhostError:
+        raise
+    except Exception as error:
+        if (page is not None and page.is_closed()) or type(error).__name__ == "TargetClosedError":
+            raise PyhostError("CHAPTER_READER_CLOSED", "The Comix browser closed while reading the page list.") from error
+        raise PyhostError("CHAPTER_READER_FAILED", "The Comix reader did not expose the selected chapter's page list.") from error
+    finally:
+        if page is not None and not page.is_closed():
+            await page.close()
 
 
 class _ReaderTab:
@@ -53,6 +102,18 @@ class _ReaderTab:
         count = await slots.count()
         if count != self.page_count:
             raise PyhostError("CHAPTER_READER_ORDER", f"Comix reader shows {count} pages; expected {self.page_count}.")
+        if image_url is None:
+            await slots.nth(ordinal).scroll_into_view_if_needed(timeout=timeout)
+            image = await self.page.wait_for_function(r"""([selector, index]) => {
+                const slot = document.querySelectorAll(selector)[index];
+                const image = slot?.querySelector('img');
+                return image?.alt === `Page ${index + 1}` && image.complete && image.naturalWidth > 0
+                    ? image.currentSrc : null;
+            }""", arg=[READER_SLOTS, ordinal], timeout=timeout)
+            response = self.responses.get(await image.json_value())
+            if response is None:
+                raise PyhostError("CHAPTER_READER_RESPONSE", "The browser has no image response for the selected reader page.")
+            return response
         if image_url in self.responses:
             return self.responses[image_url]
 
@@ -79,7 +140,9 @@ async def save_page(host, message):
     reader_id = _reader_key(message)
     url = _require_http_url(message.get("url"), "url")
     _chapter_location(url)
-    image_url = _require_http_url(message.get("page_url"), "page_url")
+    image_url = message.get("page_url")
+    if image_url is not None:
+        image_url = _require_http_url(image_url, "page_url")
     ordinal = message.get("ordinal")
     count = message.get("page_count")
     if type(ordinal) is not int or type(count) is not int or not 0 <= ordinal < count:

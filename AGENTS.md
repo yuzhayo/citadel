@@ -1,6 +1,6 @@
 # Citadel agent contract
 
-**Latest change:** MangaReader's Comix Downloader falls back to reading the displayed Browse, title, and chapter pages in its active browser session when the site no longer exposes the expected client. The running Citadel window showed live titles and chapters. Checks: `dotnet test tests/Module.Mangareader.Downloader.Tests` and `python -m pytest tests/Module.Mangareader.Downloader.Tests/test_browser_transport.py`.
+**Latest change:** Comix now supplies the Queue with page slots from the selected chapter's public reader in the active Downloader browser. The normal Citadel window completed a real five-page job on the same browser process from Browse through CBZ. Checks: `dotnet test tests/Module.Mangareader.Downloader.Tests` and `python -m pytest tests/Module.Mangareader.Downloader.Tests/test_browser_transport.py`.
 
 Before discussing, planning, implementing, refactoring, reviewing, or auditing
 Citadel work, read every matching local skill completely. Load generic Yuzskill

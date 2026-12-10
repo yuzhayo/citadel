@@ -13,39 +13,34 @@ public sealed class QueueManifestSessionTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "Citadel.QueueManifest.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public async Task FreshManifestUsesOwnedProfileWhileDownloaderIsInactive()
+    public async Task ComixManifestCannotStartItsOwnBrowserWhileDownloaderIsInactive()
     {
         Directory.CreateDirectory(_root);
         var poolPath = Path.Combine(_root, "pool.txt");
         File.WriteAllText(poolPath, "http://proxy.test:80");
         var pool = new ProxyPoolAdapter("test", poolPath) { Enabled = true };
-        using var downloader = new DownloaderPyHostClient(_root);
         var opened = 0;
-        var apiCalls = 0;
-        var id = Guid.NewGuid().ToString("N");
-        var session = new QueueManifestSession(_root, id, pool, new ComixSource(downloader),
-            new QueueSharedSessionAdapter(downloader, _ => throw new Exception("unexpected shared fallback")), _ => { },
-            lease => new DownloaderPyHostClient(_root, pool, "queue-" + id, lease,
-                (payload, _) =>
-                {
-                    Assert.Equal("queue-" + id, payload["profile_identity"]!.GetValue<string>());
-                    Assert.NotNull(payload["proxy"]);
-                    opened++;
-                    return Task.FromResult(new JsonObject { ["session"] = "owned" });
-                },
-                (command, payload, _) =>
-                {
-                    Assert.Equal("downloader.api", command);
-                    apiCalls++;
-                    return Task.FromResult(JsonNode.Parse("""{"status":200,"is_json":true,"json":{"pages":{"items":[{"url":"https://images.test/1.jpg"}]}}}""")!.AsObject());
-                }));
+        using var downloader = new DownloaderPyHostClient(_root, pool, (_, _) =>
+        {
+            opened++;
+            return Task.FromResult(new JsonObject { ["session"] = "unexpected" });
+        }, (_, _, _) => throw new InvalidOperationException("Manifest must wait for the existing browser."));
+        var source = new ComixSource(downloader);
+
+        await Assert.ThrowsAsync<ComixContractException>(() => source.GetManifestAsync(Chapter(), CancellationToken.None));
+
         Assert.Equal(0, opened);
-        var manifest = await session.GetAsync(Chapter(), CancellationToken.None);
-        Assert.Single(manifest.Pages);
-        Assert.Equal(1, opened);
-        Assert.Equal(1, apiCalls);
         Assert.False(downloader.HasSession);
         Assert.Empty(pool.Reservations.Snapshot());
+    }
+
+    [Fact]
+    public void APreviouslySavedManifestIsStillCheckedForIdentityAndIntegrity()
+    {
+        Directory.CreateDirectory(_root);
+        var manifest = ComixSource.ReadManifest(JsonNode.Parse("""
+            { "pages": { "items": [{ "url": "https://images.test/1.jpg" }] } }
+            """)!.AsObject(), Chapter());
 
         var store = new QueueManifestStore(Path.Combine(_root, "manifest.json"));
         store.Write(manifest);

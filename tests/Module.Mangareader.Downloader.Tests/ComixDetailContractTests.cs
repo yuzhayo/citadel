@@ -320,6 +320,73 @@ public sealed class ComixDetailContractTests
         }
     }
 
+    [Fact]
+    public async Task QueueReadsAndCapturesReaderSlotsWithoutReplacingTheBrowserAfterAProxyToggle()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "comix-queue-reader-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var proxyPath = Path.Combine(root, "proxy.txt");
+        await File.WriteAllTextAsync(proxyPath, "http://proxy.test:8080");
+        var pool = new ProxyPoolAdapter("Downloader", proxyPath) { Enabled = true };
+        var opened = 0;
+        var commands = new List<string>();
+        var readerUrl = "https://comix.ws/title/50xj7-lucky-bitch/11312240-chapter-20";
+        try
+        {
+            using var client = new DownloaderPyHostClient(root, pool,
+                (_, _) =>
+                {
+                    opened++;
+                    return Task.FromResult(new JsonObject { ["session"] = "browse-session" });
+                },
+                (command, payload, _) =>
+                {
+                    Assert.Equal("browse-session", payload["session"]!.GetValue<string>());
+                    commands.Add(command);
+                    if (command == "downloader.comix.reader_manifest")
+                    {
+                        Assert.Equal("50xj7", payload["title_hid"]!.GetValue<string>());
+                        Assert.Equal("11312240", payload["chapter_id"]!.GetValue<string>());
+                        return Task.FromResult(new JsonObject { ["url"] = readerUrl, ["page_count"] = 2 });
+                    }
+
+                    if (command == "downloader.comix.reader_page")
+                    {
+                        Assert.Equal(readerUrl, payload["url"]!.GetValue<string>());
+                        Assert.Null(payload["page_url"]);
+                        Assert.Equal(0, payload["ordinal"]!.GetValue<int>());
+                        return Task.FromResult(new JsonObject { ["status"] = 200 });
+                    }
+
+                    Assert.Equal("downloader.comix.reader_close", command);
+                    return Task.FromResult(new JsonObject());
+                });
+
+            await client.EnsureSessionAsync("comix", "https://comix.ws/browse", headless: false, CancellationToken.None);
+            pool.Enabled = false;
+            var source = new ComixSource(client);
+            var chapter = new RemoteChapterIdentity("comix", Title with { Slug = "" }, "11312240", "20",
+                new RemoteGroupIdentity("comix", "1387"));
+
+            var manifest = await source.GetManifestAsync(chapter, CancellationToken.None);
+            Assert.Equal(readerUrl, manifest.ReaderUrl);
+            Assert.Equal([0, 1], manifest.Pages.Select(page => page.Ordinal));
+            Assert.All(manifest.Pages, page => Assert.Equal(readerUrl, page.Url));
+            await using (var reader = ((IChapterReaderSource)source).CreateReaderCapture(manifest, proxyMode: false))
+            {
+                var evidence = await reader.SavePageAsync(manifest.Pages[0], "page.webp", CancellationToken.None);
+                Assert.Equal(200, evidence.Status);
+            }
+
+            Assert.Equal(["downloader.comix.reader_manifest", "downloader.comix.reader_page", "downloader.comix.reader_close"], commands);
+            Assert.Equal(1, opened);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>Captured <c>GET /api/v1/chapters/11312240</c>, trimmed to 3 pages.</summary>
     private const string ManifestPayload = """
     {

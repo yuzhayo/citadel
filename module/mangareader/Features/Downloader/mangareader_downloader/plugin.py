@@ -20,6 +20,7 @@ COMMANDS = {
     "downloader.fetch": browser.cmd_fetch,
     "downloader.render": browser.cmd_render,
     "downloader.comix.catalog_page": comix_catalog.read_page,
+    "downloader.comix.reader_manifest": comix_reader.read_manifest,
     "downloader.comix.reader_page": comix_reader.save_page,
     "downloader.comix.reader_close": comix_reader.close_reader,
     "downloader.close": browser.cmd_close,

@@ -458,6 +458,18 @@ public sealed class DownloaderPyHostClient : IDisposable
             payload => payload["timeout_ms"] = (int)ApiTimeout.TotalMilliseconds - 5000,
             ApiTimeout, cancellationToken, requiredProvider: "comix", requiredGeneration: generation);
 
+    internal Task<JsonObject> ReadComixReaderManifestAsync(
+        RemoteChapterIdentity chapter, long generation, CancellationToken cancellationToken) =>
+        SendOnSessionAsync("downloader.comix.reader_manifest",
+            payload =>
+            {
+                payload["title_hid"] = chapter.Title.TitleHid;
+                payload["title_id"] = chapter.Title.TitleId;
+                payload["chapter_id"] = chapter.ChapterId;
+                payload["chapter_number"] = chapter.ChapterNumber;
+                payload["timeout_ms"] = (int)ApiTimeout.TotalMilliseconds - 5000;
+            }, null, ApiTimeout, cancellationToken, requiredProvider: "comix", requiredGeneration: generation);
+
     /// <summary>
     /// Browser-context fetch of one page into staging. The destination is
     /// validated here and again in Python, and only evidence comes back.
@@ -494,8 +506,8 @@ public sealed class DownloaderPyHostClient : IDisposable
         return ReadFetchEvidence(response);
     }
 
-    internal async Task<BrowserFetchEvidence> CaptureReaderPageAsync(
-        string provider, long generation, bool proxyMode, string readerId, string url,
+    internal async Task<BrowserFetchEvidence> CaptureComixReaderPageAsync(
+        long generation, string readerId, string url,
         int pageCount, RemotePage page, string relativePath, CancellationToken cancellationToken)
     {
         var target = ResolveContained(relativePath);
@@ -505,20 +517,21 @@ public sealed class DownloaderPyHostClient : IDisposable
             {
                 payload["reader"] = readerId;
                 payload["url"] = url;
-                payload["page_url"] = page.Url;
+                // The live-reader manifest identifies slots in the chapter, not CDN URLs.
+                payload["page_url"] = page.Url == url ? null : page.Url;
                 payload["ordinal"] = page.Ordinal;
                 payload["page_count"] = pageCount;
                 payload["path"] = target;
                 payload["root"] = StagingRoot;
                 payload["timeout_ms"] = (int)ApiTimeout.TotalMilliseconds - 5000;
             },
-            null, ApiTimeout, cancellationToken, proxyMode, provider, generation).ConfigureAwait(false);
+            null, ApiTimeout, cancellationToken, requiredProvider: "comix", requiredGeneration: generation).ConfigureAwait(false);
         return ReadFetchEvidence(response);
     }
 
-    internal Task CloseChapterReaderAsync(string provider, long generation, bool proxyMode, string readerId) =>
+    internal Task CloseComixChapterReaderAsync(long generation, string readerId) =>
         SendOnSessionAsync("downloader.comix.reader_close", payload => payload["reader"] = readerId,
-            null, PageTimeout, CancellationToken.None, proxyMode, provider, generation);
+            null, PageTimeout, CancellationToken.None, requiredProvider: "comix", requiredGeneration: generation);
 
     private static BrowserFetchEvidence ReadFetchEvidence(JsonObject response) =>
         new(

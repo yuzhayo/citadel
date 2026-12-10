@@ -6,7 +6,7 @@ namespace Module.Mangareader.Features.Downloader.Sources.Comix;
 public sealed partial class ComixSource
 {
     IChapterReaderCapture IChapterReaderSource.CreateReaderCapture(RemoteChapterManifest manifest, bool proxyMode) =>
-        new ReaderCapture(_client, manifest.PageCount, proxyMode,
+        new ReaderCapture(_client, manifest.PageCount,
             ResolveReaderUrl(manifest.ReaderUrl, manifest.Chapter)
                 ?? throw new ComixContractException("Comix did not return the selected chapter's reader link."));
 
@@ -35,7 +35,6 @@ public sealed partial class ComixSource
     private sealed class ReaderCapture(
         DownloaderPyHostClient browser,
         int pageCount,
-        bool proxyMode,
         string readerUrl)
         : IChapterReaderCapture
     {
@@ -48,14 +47,16 @@ public sealed partial class ComixSource
         {
             try
             {
-                if (!browser.HasSessionFor(ComixContract.SourceId, proxyMode) || browser.SessionGeneration != _sessionGeneration)
+                // An open Comix browser already has its transport selected. A
+                // UI proxy toggle applies to a future explicit Start, not this job.
+                if (!browser.HasSessionFor(ComixContract.SourceId) || browser.SessionGeneration != _sessionGeneration)
                 {
                     throw SessionUnavailable();
                 }
 
                 _started = true;
-                return await browser.CaptureReaderPageAsync(
-                    ComixContract.SourceId, _sessionGeneration, proxyMode, _readerId, readerUrl,
+                return await browser.CaptureComixReaderPageAsync(
+                    _sessionGeneration, _readerId, readerUrl,
                     pageCount, page, path, cancellationToken).ConfigureAwait(false);
             }
             catch (PyHostException exception) when (IsSessionUnavailable(exception))
@@ -69,8 +70,7 @@ public sealed partial class ComixSource
             if (!_started) return;
             try
             {
-                await browser.CloseChapterReaderAsync(
-                    ComixContract.SourceId, _sessionGeneration, proxyMode, _readerId).ConfigureAwait(false);
+                await browser.CloseComixChapterReaderAsync(_sessionGeneration, _readerId).ConfigureAwait(false);
             }
             catch (PyHostException exception) when (IsSessionUnavailable(exception))
             {
@@ -79,7 +79,7 @@ public sealed partial class ComixSource
         }
 
         private static bool IsSessionUnavailable(PyHostException exception) => exception.Code is
-            "NO_BROWSER_SESSION" or "SESSION_TRANSPORT_MISMATCH" or "BROWSER_GONE"
+            "NO_BROWSER_SESSION" or "BROWSER_GONE"
             or "SESSION_NOT_FOUND" or "HOST_EXITED" or "CHAPTER_READER_CLOSED";
 
         private static ChapterReaderUnavailableException SessionUnavailable(Exception? cause = null) =>

@@ -1144,13 +1144,28 @@ public sealed partial class ComixSource(DownloaderPyHostClient client)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(chapter);
-        var route = string.Format(
-            CultureInfo.InvariantCulture,
-            ComixContract.RouteChapter,
-            Uri.EscapeDataString(chapter.ChapterId));
+        var generation = _client.SessionGeneration;
+        if (!_client.HasSessionFor(ComixContract.SourceId))
+        {
+            throw new ComixContractException("Open Comix in Downloader before starting this chapter.");
+        }
 
-        var entry = await GetResultAsync(route, string.Empty, cancellationToken).ConfigureAwait(false);
-        return ReadManifest(entry, chapter);
+        var reader = await _client.ReadComixReaderManifestAsync(chapter, generation, cancellationToken).ConfigureAwait(false);
+        var readerUrl = ResolveReaderUrl(ReadString(reader, "url"), chapter) ?? throw Missing("reader URL");
+        if (reader["page_count"] is not JsonValue value || !value.TryGetValue<int>(out var count) || count is < 1 or > 4096)
+        {
+            throw new ComixContractException("Comix did not show a usable page count for the selected chapter.");
+        }
+
+        // A reader-backed page names the actual chapter address and its slot.
+        // Image URLs can be absent until the reader scrolls that slot into view.
+        var pages = Enumerable.Range(0, count).Select(index => new RemotePage(
+            index, index.ToString(CultureInfo.InvariantCulture), readerUrl, null, null)).ToArray();
+        return new RemoteChapterManifest(chapter, pages, ManifestHash(chapter, pages),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Referer"] = ComixContract.ImageReferer })
+        {
+            ReaderUrl = readerUrl,
+        };
     }
 
     /// <summary>
