@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Module.Mangareader.Features.Downloader.Sources;
 using Module.Mangareader.Sources;
 
 namespace Module.Mangareader.Features.Downloader.Queue;
@@ -178,6 +179,7 @@ public sealed class ChapterDownloadPipeline
             (journal?.Pages ?? []).ToDictionary(record => record.Ordinal));
         var failures = new ConcurrentDictionary<int, PageFailureEvidence>();
         var completed = 0;
+        await using var reader = (_source as IChapterReaderSource)?.CreateReaderCapture(manifest, _transport.UsesProxy);
 
         Report(progress, completed, manifest.PageCount, "Memulai chapter");
 
@@ -186,12 +188,13 @@ public sealed class ChapterDownloadPipeline
 
         // First pass: every expected page, continuing past failures.
         completed = await RunPassAsync(
-            manifest, referer, jobRoot, records, failures,
+            manifest, reader, referer, jobRoot, records, failures,
             Enumerable.Range(0, manifest.PageCount).ToList(),
             progress, completed, cancellationToken).ConfigureAwait(false);
 
-        var shouldRefreshManifest = failures.Count > 0 && (!_transport.HasIndependentSession || failures.Values.All(
-            failure => failure.Outcome == PageFetchOutcome.NetworkFailed));
+        var shouldRefreshManifest = reader is null && !job.ManifestRefreshAttempted && failures.Count > 0
+            && (!_transport.HasIndependentSession || failures.Values.All(
+                failure => failure.Outcome == PageFetchOutcome.NetworkFailed));
         if (shouldRefreshManifest && ManifestResolver is null)
         {
             var stagedPages = StagedPages(jobRoot, records);
@@ -240,7 +243,7 @@ public sealed class ChapterDownloadPipeline
             var retryOrdinals = failures.Keys.Order().ToList();
             failures.Clear();
             completed = await RunPassAsync(
-                refreshed, referer, jobRoot, records, failures,
+                refreshed, null, referer, jobRoot, records, failures,
                 retryOrdinals, progress, completed, cancellationToken).ConfigureAwait(false);
         }
 
@@ -299,6 +302,7 @@ public sealed class ChapterDownloadPipeline
 
     private async Task<int> RunPassAsync(
         RemoteChapterManifest manifest,
+        IChapterReaderCapture? reader,
         string referer,
         string jobRoot,
         ConcurrentDictionary<int, StagedPageRecord> records,
@@ -312,13 +316,14 @@ public sealed class ChapterDownloadPipeline
         var options = new ParallelOptions
         {
             CancellationToken = cancellationToken,
-            MaxDegreeOfParallelism = _transport.UsesProxy
+            MaxDegreeOfParallelism = reader is not null ? 1 : _transport.UsesProxy
                 ? ProxyPageConcurrency
                 : DirectPageConcurrency,
         };
 
         await Parallel.ForEachAsync(ordinals, options, async (ordinal, token) =>
         {
+            if (reader is not null && !failures.IsEmpty) return;
             var page = manifest.Pages[ordinal];
 
             // Resume reuses a page only when its record and its bytes still
@@ -332,7 +337,7 @@ public sealed class ChapterDownloadPipeline
                 return;
             }
 
-            var attempt = await AttemptPageAsync(page, ordinal, jobRoot, referer, manifest, token)
+            var attempt = await AttemptPageAsync(page, ordinal, jobRoot, referer, manifest, reader, token)
                 .ConfigureAwait(false);
             if (attempt.Record is null)
             {
@@ -366,15 +371,18 @@ public sealed class ChapterDownloadPipeline
         string jobRoot,
         string referer,
         RemoteChapterManifest manifest,
+        IChapterReaderCapture? reader,
         CancellationToken cancellationToken)
     {
         var basePath = Path.Combine(jobRoot, "pages", PageFileName(ordinal, page));
         Directory.CreateDirectory(Path.GetDirectoryName(basePath)!);
         var rawPath = basePath + ".raw";
         var rawRelative = Path.GetRelativePath(_stagingRoot, rawPath);
-        if (page.Transform?.Kind == "cucumber-rendered")
+        if (reader is not null || page.Transform?.Kind == "cucumber-rendered")
         {
-            var rendered = await _transport.FetchRenderedAsync(page, cancellationToken).ConfigureAwait(false);
+            var rendered = reader is not null
+                ? await _transport.FetchReaderPageAsync(reader, page, rawRelative, cancellationToken).ConfigureAwait(false)
+                : await _transport.FetchRenderedAsync(page, cancellationToken).ConfigureAwait(false);
             if (rendered.Succeeded && rendered.StoredPath is not null)
             {
                 var staged = await FinalizeFetchedPageAsync(
@@ -453,7 +461,7 @@ public sealed class ChapterDownloadPipeline
         if (browserFallbackEligible)
         {
             var fallback = await _transport
-                .FetchBrowserFallbackAsync(page, rawRelative, referer, cancellationToken)
+                .FetchBrowserFallbackAsync(page, rawRelative, referer, manifest.RequestHeaders, cancellationToken)
                 .ConfigureAwait(false);
             if (fallback.Succeeded && fallback.StoredPath is not null)
             {

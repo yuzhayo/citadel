@@ -81,7 +81,8 @@ class ComixPageReadinessTests(unittest.IsolatedAsyncioTestCase):
 
         await BROWSER_MODULE._ensure_bridge(page, session)
 
-        self.assertIn('import("' + url + '")', page.injected)
+        self.assertEqual(url, page.captured_module_url)
+        self.assertTrue(page.present)
         self.assertEqual(url, session["api_module_url"])
 
     async def test_bridge_reuses_module_after_document_replacement(self):
@@ -91,7 +92,26 @@ class ComixPageReadinessTests(unittest.IsolatedAsyncioTestCase):
 
         await BROWSER_MODULE._ensure_bridge(page, session)
 
-        self.assertIn('import("' + url + '")', page.injected)
+        self.assertEqual(url, page.captured_module_url)
+        self.assertTrue(page.present)
+
+    async def test_bridge_is_not_installed_without_a_captured_client(self):
+        page = _BridgePage("https://comix.ws/apicore-a1b2.js", captured=False)
+
+        with self.assertRaises(BROWSER_MODULE.PyhostError) as caught:
+            await BROWSER_MODULE._ensure_bridge(page, {})
+
+        self.assertEqual("API_CLIENT_UNAVAILABLE", caught.exception.code)
+        self.assertFalse(page.present)
+
+    async def test_missing_client_export_is_not_reported_as_a_retryable_proxy_problem(self):
+        page = _BridgePage("https://comix.ws/apicore-a1b2.js", captured="client-export-missing")
+
+        with self.assertRaises(BROWSER_MODULE.PyhostError) as caught:
+            await BROWSER_MODULE._ensure_bridge(page, {})
+
+        self.assertEqual("COMIX_CLIENT_EXPORT_MISSING", caught.exception.code)
+        self.assertFalse(page.present)
 
     async def test_bridge_rejects_cross_origin_module_url(self):
         page = _BridgePage("https://evil.example/apicore-a1b2.js")
@@ -200,6 +220,8 @@ class ProxyLaunchTests(unittest.IsolatedAsyncioTestCase):
                                 response = await browser.cmd_open(host, payload)
 
                 self.assertEqual(payload["proxy"], captured["proxy"])
+                if browser is BROWSER_MODULE:
+                    self.assertTrue(captured["main_world_eval"])
                 self.assertNotIn("secret", repr(response))
                 host.sessions.clear()
 
@@ -207,8 +229,10 @@ class ProxyLaunchTests(unittest.IsolatedAsyncioTestCase):
 class _BridgePage:
     url = "https://comix.ws/browse"
 
-    def __init__(self, module_url):
+    def __init__(self, module_url, *, captured=True):
         self.module_url = module_url
+        self.captured = captured
+        self.captured_module_url = None
         self.injected = ""
         self.present = False
 
@@ -217,6 +241,9 @@ class _BridgePage:
             return self.present
         if "getEntriesByType" in script:
             return self.module_url
+        if script == "mw:" + BROWSER_MODULE._API_CAPTURE_JS:
+            self.captured_module_url, = args
+            return self.captured
         return False
 
     async def add_script_tag(self, *, content):

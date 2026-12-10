@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using Module.Mangareader.Sources;
 using Module.Mangareader.Features.Downloader.Sources;
 using Module.Mangareader.Library;
@@ -400,12 +401,7 @@ public sealed class DownloadQueueFeature : IDisposable
             if (Volatile.Read(ref _quiescing) != 0) return;
             if (_removing.Contains(jobId) || IsActive(jobId)) return;
             Transition(jobId, job => job.State is DownloadJobState.Paused or DownloadJobState.Failed or DownloadJobState.Queued
-                ? job with
-                {
-                    State = HasValidManifest(job) ? DownloadJobState.ManifestReady : DownloadJobState.Queued,
-                    Warning = null,
-                    UpdatedUtc = DateTimeOffset.UtcNow,
-                }
+                ? PrepareForRun(job)
                 : job);
             var state = _jobs.FirstOrDefault(job => job.JobId == jobId)?.State;
             if (state is DownloadJobState.Queued or DownloadJobState.ManifestReady)
@@ -415,6 +411,14 @@ public sealed class DownloadQueueFeature : IDisposable
     }
 
     public void Retry(string jobId) => Start(jobId);
+
+    private DownloadJobRecord PrepareForRun(DownloadJobRecord job) => job with
+    {
+        State = HasValidManifest(job) ? DownloadJobState.ManifestReady : DownloadJobState.Queued,
+        ManifestRefreshAttempted = false,
+        Warning = null,
+        UpdatedUtc = DateTimeOffset.UtcNow,
+    };
 
     public static string TitleGroupKey(DownloadJobRecord job) =>
         System.Text.Json.JsonSerializer.Serialize(new[] { job.Identity.SourceId, job.Identity.TitleId, job.Identity.TitleHid });
@@ -443,12 +447,7 @@ public sealed class DownloadQueueFeature : IDisposable
                         or DownloadJobState.ManifestReady
                         or DownloadJobState.Paused
                         or DownloadJobState.Failed)) continue;
-                jobs[i] = job with
-                {
-                    State = HasValidManifest(job) ? DownloadJobState.ManifestReady : DownloadJobState.Queued,
-                    Warning = null,
-                    UpdatedUtc = DateTimeOffset.UtcNow,
-                };
+                jobs[i] = PrepareForRun(job);
             }
         });
         EnsureStarted();
@@ -477,12 +476,7 @@ public sealed class DownloadQueueFeature : IDisposable
                     or DownloadJobState.Failed)
                     || _removing.Contains(job.JobId) || IsActive(job.JobId)) continue;
 
-                jobs[index] = job with
-                {
-                    State = HasValidManifest(job) ? DownloadJobState.ManifestReady : DownloadJobState.Queued,
-                    Warning = null,
-                    UpdatedUtc = DateTimeOffset.UtcNow,
-                };
+                jobs[index] = PrepareForRun(job);
                 changed = true;
             }
         });
@@ -512,6 +506,7 @@ public sealed class DownloadQueueFeature : IDisposable
                 Target = job.Target with { FileName = BuildFileName(job, candidate) },
                 State = DownloadJobState.Queued,
                 ManifestHash = null,
+                ManifestRefreshAttempted = false,
                 PageCount = 0,
                 CompletedPages = 0,
                 FallbackCandidates = [],
@@ -831,7 +826,9 @@ public sealed class DownloadQueueFeature : IDisposable
     {
         if (string.IsNullOrWhiteSpace(job.ManifestHash)) return false;
         var manifest = ManifestStore(job.JobId).Read(ChapterIdentity(job));
-        return manifest is not null && string.Equals(manifest.ManifestHash, job.ManifestHash, StringComparison.Ordinal);
+        return manifest is not null
+            && string.Equals(manifest.ManifestHash, job.ManifestHash, StringComparison.Ordinal)
+            && (manifest.ReaderUrl is not null || _sources.FindSource(job.Identity.SourceId) is not IChapterReaderSource);
     }
 
     private void InvalidateManifest(string jobId)
@@ -920,7 +917,7 @@ public sealed class DownloadQueueFeature : IDisposable
         }
 
         var independentMode = _httpTransport?.IsProxyMode == true;
-        var manifestSession = independentMode && sourceId == "comix"
+        var manifestSession = independentMode && sourceId == "comix" && source is not IChapterReaderSource
             ? new QueueManifestSession(_browser.StagingRoot,
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(job.JobId))).ToLowerInvariant()[..32],
@@ -949,10 +946,16 @@ public sealed class DownloadQueueFeature : IDisposable
         try
         {
             var snapshot = ManifestStore(job.JobId);
-            manifest = snapshot.Read(chapterIdentity)
-                ?? await (manifestSession is null
+            var cached = snapshot.Read(chapterIdentity);
+            manifest = cached is not null && (source is not IChapterReaderSource || cached.ReaderUrl is not null)
+                ? cached
+                : await (manifestSession is null
                     ? source.GetManifestAsync(chapterIdentity, lifetime)
                     : manifestSession.GetAsync(chapterIdentity, lifetime)).ConfigureAwait(false);
+            if (source is IChapterReaderSource && manifest.ReaderUrl is null)
+            {
+                throw new InvalidOperationException($"{source.DisplayName} did not return the selected chapter's reader link.");
+            }
             snapshot.Write(manifest);
             lifetime.ThrowIfCancellationRequested();
         }
@@ -1012,7 +1015,7 @@ public sealed class DownloadQueueFeature : IDisposable
         var chapterIdentity = ChapterIdentity(job);
         var snapshot = ManifestStore(job.JobId);
         var manifest = snapshot.Read(chapterIdentity);
-        if (manifest is null)
+        if (manifest is null || (source is IChapterReaderSource && manifest.ReaderUrl is null))
         {
             Transition(job.JobId, current => current.State == DownloadJobState.ManifestReady
                 ? current with
@@ -1034,7 +1037,8 @@ public sealed class DownloadQueueFeature : IDisposable
         SetState(job.JobId, DownloadJobState.Downloading, null);
 
         var independentMode = _httpTransport?.IsProxyMode == true;
-        using var independent = independentMode
+        var usesReader = source is IChapterReaderSource;
+        using var independent = independentMode && !usesReader
             ? new QueueIndependentSession(job.JobId, sourceId, _httpTransport!.Pool, _shared,
                 status => UpdateRoute(job.JobId, status)) : null;
 
@@ -1058,6 +1062,11 @@ public sealed class DownloadQueueFeature : IDisposable
         catch (OperationCanceledException)
         {
             ParkIfPausing(job.JobId);
+            return;
+        }
+        catch (ChapterReaderUnavailableException exception)
+        {
+            SetState(job.JobId, DownloadJobState.Paused, exception.Message);
             return;
         }
         catch (QueueSessionUnavailableException) { throw; }
@@ -1089,17 +1098,26 @@ public sealed class DownloadQueueFeature : IDisposable
 
         if (result.ManifestRefreshRequested)
         {
-            SetState(job.JobId, DownloadJobState.RefreshingManifest,
-                "Menyegarkan manifest untuk page yang gagal");
+            var failure = result.FailureEvidence.FirstOrDefault();
+            Transition(job.JobId, current => current.State == DownloadJobState.Downloading
+                ? current with
+                {
+                    State = DownloadJobState.RefreshingManifest,
+                    ManifestRefreshAttempted = true,
+                    Warning = failure is null ? result.Detail : DescribePageFailure(failure),
+                    UpdatedUtc = DateTimeOffset.UtcNow,
+                }
+                : current);
             return;
         }
 
-        var publishIncomplete = result.CanPublishIncomplete(manifest.PageCount);
-        if (independentMode && result.FailureEvidence.Any(failure => failure.Outcome is
-                PageFetchOutcome.Rejected or PageFetchOutcome.Challenge or PageFetchOutcome.Throttled))
+        var publishIncomplete = !usesReader && result.CanPublishIncomplete(manifest.PageCount);
+        var rejectedPage = independentMode || usesReader ? result.FailureEvidence.FirstOrDefault(failure => failure.Outcome is
+            PageFetchOutcome.Rejected or PageFetchOutcome.Challenge or PageFetchOutcome.Throttled) : null;
+        if (rejectedPage is not null)
         {
             Fail(job.JobId, "Provider rejected/challenged or throttled the request; no proxy rotation or further provider requests. "
-                + string.Join("; ", result.FailureEvidence.Select(item => item.Detail).Distinct()));
+                + DescribePageFailure(rejectedPage));
             return;
         }
         if (!result.Complete && !publishIncomplete)
@@ -1199,7 +1217,7 @@ public sealed class DownloadQueueFeature : IDisposable
         }
 
         var independentMode = _httpTransport?.IsProxyMode == true;
-        var manifestSession = independentMode && job.Identity.SourceId == "comix"
+        var manifestSession = independentMode && job.Identity.SourceId == "comix" && source is not IChapterReaderSource
             ? new QueueManifestSession(_browser.StagingRoot,
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(job.JobId + "/refresh"))).ToLowerInvariant()[..32],
@@ -1238,7 +1256,7 @@ public sealed class DownloadQueueFeature : IDisposable
                 jobs[index] = jobs[index] with
                 {
                     State = DownloadJobState.ResolvingAlternates,
-                    Warning = "Refresh manifest gagal: " + exception.GetBaseException().Message,
+                    Warning = $"{job.Warning} Refresh manifest gagal: {exception.GetBaseException().Message}".TrimStart(),
                     UpdatedUtc = DateTimeOffset.UtcNow,
                 };
             });
@@ -1286,6 +1304,10 @@ public sealed class DownloadQueueFeature : IDisposable
     private Task EnterFallbackOrFailAsync(DownloadJobRecord job, PipelineResult result)
     {
         var detail = result.Detail ?? $"{result.FailedPages.Count} page gagal setelah recovery.";
+        if (result.FailureEvidence.FirstOrDefault() is { } failure)
+        {
+            detail += " " + DescribePageFailure(failure);
+        }
         Commit(jobs =>
         {
             var index = FindIndex(jobs, job.JobId);
@@ -1301,6 +1323,14 @@ public sealed class DownloadQueueFeature : IDisposable
         return Task.CompletedTask;
     }
 
+    private static string DescribePageFailure(PageFailureEvidence failure)
+    {
+        // Transport exceptions may include a signed URL or a proxy URI.
+        var firstLine = failure.Detail.Split('\r', '\n')[0];
+        var detail = Regex.Replace(firstLine, @"(?i)(?:https?|socks[45]h?)://\S+", "[URL]");
+        return $"Page {failure.Ordinal + 1}: {detail[..Math.Min(detail.Length, 240)]}";
+    }
+
     private async Task ResolveAlternatesAsync(DownloadJobRecord job, CancellationToken lifetime)
     {
         var source = _sources.FindSource(job.Identity.SourceId);
@@ -1311,7 +1341,7 @@ public sealed class DownloadQueueFeature : IDisposable
         }
 
         var independentMode = _httpTransport?.IsProxyMode == true;
-        var manifestSession = independentMode && job.Identity.SourceId == "comix"
+        var manifestSession = independentMode && job.Identity.SourceId == "comix" && source is not IChapterReaderSource
             ? new QueueManifestSession(_browser.StagingRoot,
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(job.JobId + "/alternate"))).ToLowerInvariant()[..32],

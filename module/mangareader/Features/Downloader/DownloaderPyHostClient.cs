@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json.Nodes;
 using CitadelBridge;
 using Module.Mangareader.ShareLogic;
+using Module.Mangareader.Sources;
 
 namespace Module.Mangareader.Features.Downloader;
 
@@ -50,6 +51,7 @@ public sealed class DownloaderPyHostClient : IDisposable
 
     /// <summary>Maximum initial navigation wait for one proxied browser attempt.</summary>
     public static readonly TimeSpan ProxyConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ComixProxyConnectTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Catalog, detail, lookup, manifest, and browser fallback.</summary>
     public static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(45);
@@ -121,6 +123,8 @@ public sealed class DownloaderPyHostClient : IDisposable
 
     internal bool HasSessionFor(string provider, bool proxyMode) =>
         HasSessionFor(provider) && _sessionProxyMode == proxyMode;
+
+    internal long SessionGeneration => Volatile.Read(ref _sessionGeneration);
 
     // Called only inside QueueSharedSessionAdapter's serial gate. Ensuring the
     // borrowed source may reuse this session, but can never bootstrap or replace it.
@@ -480,15 +484,43 @@ public sealed class DownloaderPyHostClient : IDisposable
             cancellationToken,
             requiredProxyMode).ConfigureAwait(false);
 
-        return new BrowserFetchEvidence(
+        return ReadFetchEvidence(response);
+    }
+
+    internal async Task<BrowserFetchEvidence> CaptureReaderPageAsync(
+        string provider, long generation, bool proxyMode, string readerId, string url,
+        int pageCount, RemotePage page, string relativePath, CancellationToken cancellationToken)
+    {
+        var target = ResolveContained(relativePath);
+        var response = await SendOnSessionAsync(
+            "downloader.comix.reader_page",
+            payload =>
+            {
+                payload["reader"] = readerId;
+                payload["url"] = url;
+                payload["page_url"] = page.Url;
+                payload["ordinal"] = page.Ordinal;
+                payload["page_count"] = pageCount;
+                payload["path"] = target;
+                payload["root"] = StagingRoot;
+                payload["timeout_ms"] = (int)ApiTimeout.TotalMilliseconds - 5000;
+            },
+            null, ApiTimeout, cancellationToken, proxyMode, provider, generation).ConfigureAwait(false);
+        return ReadFetchEvidence(response);
+    }
+
+    internal Task CloseChapterReaderAsync(string provider, long generation, bool proxyMode, string readerId) =>
+        SendOnSessionAsync("downloader.comix.reader_close", payload => payload["reader"] = readerId,
+            null, PageTimeout, CancellationToken.None, proxyMode, provider, generation);
+
+    private static BrowserFetchEvidence ReadFetchEvidence(JsonObject response) =>
+        new(
             response["status"]?.GetValue<int>() ?? 0,
             response["bytes"]?.GetValue<long>() ?? 0,
             response["sha256"]?.GetValue<string>(),
             response["content_type"]?.GetValue<string>() ?? string.Empty,
             response["path"]?.GetValue<string>(),
             ReadHeaders(response["response_headers"] as JsonObject));
-    }
-
     public async Task<IReadOnlyList<BrowserRenderedPage>> RenderChapterToStagingAsync(
         string url,
         string relativeDirectory,
@@ -676,7 +708,9 @@ public sealed class DownloaderPyHostClient : IDisposable
         Action<JsonObject>? configureExtra,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        bool? requiredProxyMode = null)
+        bool? requiredProxyMode = null,
+        string? requiredProvider = null,
+        long? requiredGeneration = null)
     {
         ThrowIfDisposed();
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -684,7 +718,9 @@ public sealed class DownloaderPyHostClient : IDisposable
         {
             ThrowIfDisposed();
             if (_session is null || (_borrowOnly.Value && (_session != _borrowedSession.Value
-                || _sessionGeneration != _borrowedGeneration.Value)))
+                || _sessionGeneration != _borrowedGeneration.Value))
+                || (requiredGeneration is { } generation && (_sessionGeneration != generation
+                    || !string.Equals(requiredProvider, _sessionProvider, StringComparison.Ordinal))))
             {
                 throw new PyHostException(
                     "NO_BROWSER_SESSION",
@@ -698,20 +734,24 @@ public sealed class DownloaderPyHostClient : IDisposable
             }
 
             var payload = new JsonObject { ["session"] = _session };
+            // Reader commands write to this job's staging. Once started, settle
+            // the command before cancellation can release or remove those files.
+            var commandToken = requiredGeneration is null ? cancellationToken : CancellationToken.None;
             configure(payload);
             configureExtra?.Invoke(payload);
+            cancellationToken.ThrowIfCancellationRequested();
             if (_commandOverride is not null)
-                return await _commandOverride(command, payload, cancellationToken).ConfigureAwait(false);
+                return await _commandOverride(command, payload, commandToken).ConfigureAwait(false);
             var host = await EnsureHostCoreAsync().ConfigureAwait(false);
 
             try
             {
                 var response = await host
-                    .SendAsync(command, payload, timeout, cancellationToken)
+                    .SendAsync(command, payload, timeout, commandToken)
                     .ConfigureAwait(false);
                 return response;
             }
-            catch (PyHostException ex) when (_borrowOnly.Value && ex.Code == "TIMEOUT")
+            catch (PyHostException ex) when ((_borrowOnly.Value || requiredGeneration is not null) && ex.Code == "TIMEOUT")
             {
                 // The protocol owner dispatches serially. A successful ping is
                 // a settlement barrier for the previous timed-out command. Do
@@ -794,7 +834,8 @@ public sealed class DownloaderPyHostClient : IDisposable
             if (lease is not null)
             {
                 parameters["proxy"] = lease.ToLaunchOptions().ToJson();
-                parameters["connect_timeout_ms"] = (int)ProxyConnectTimeout.TotalMilliseconds;
+                var connectTimeout = provider == "comix" ? ComixProxyConnectTimeout : ProxyConnectTimeout;
+                parameters["connect_timeout_ms"] = (int)connectTimeout.TotalMilliseconds;
             }
             if (_profileIdentity is not null) parameters["profile_identity"] = _profileIdentity;
 

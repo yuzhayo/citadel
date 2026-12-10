@@ -185,6 +185,25 @@ public sealed class ComixCapturedContractTests
         Assert.Equal("https://static.comix.ws/aac8/i/4/10/red@280.jpg", catalog.Items[1].CoverUrl);
     }
 
+    [Theory]
+    [InlineData("/images/covers/11/poster.jpg", "/images/covers/11/poster@280.jpg", "https://comix.ws/images/covers/11/poster.jpg")]
+    [InlineData("https://static.comix.ws/aac8/poster.jpg", "/images/covers/11/poster@280.jpg", "https://static.comix.ws/aac8/poster.jpg")]
+    [InlineData("//other.example/poster.jpg", "/images/covers/11/poster@280.jpg", "https://comix.ws/images/covers/11/poster@280.jpg")]
+    [InlineData("/images/covers/../../private", null, null)]
+    public void PosterUrlsAreReadyForTheCoverLoader(string large, string? medium, string? expected)
+    {
+        var payload = JsonNode.Parse(BridgePayload)!.AsObject();
+        var entry = payload["items"]![0]!.AsObject();
+        entry["poster"] = new JsonObject { ["large"] = large, ["medium"] = medium };
+
+        var summary = Decode(payload.ToJsonString()).Items[0];
+        var snapshot = ComixSource.ReadSnapshotItem(entry, "safe", DateTimeOffset.UtcNow);
+
+        Assert.Equal(expected, summary.CoverUrl);
+        Assert.Equal(expected, snapshot.CoverUrl);
+        Assert.Equal("https://comix.ws/", summary.CoverRequestHeaders["Referer"]);
+    }
+
     /// <summary>
     /// The regression guard for the double unwrap: the envelope the site answers
     /// with on the wire is already gone by the time C# sees it, so a payload that

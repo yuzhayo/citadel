@@ -92,6 +92,9 @@ public sealed record DownloadJobRecord
 
     public string? ManifestHash { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ManifestRefreshAttempted { get; init; }
+
     public int PageCount { get; init; }
 
     public int CompletedPages { get; init; }

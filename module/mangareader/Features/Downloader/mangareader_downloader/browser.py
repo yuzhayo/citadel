@@ -49,16 +49,21 @@ API_PREFIX = "/api/v1"
 # di main realm halaman; request dan responsnya lewat atribut DOM, bukan lewat
 # objek JS halaman.
 #
-# Build baru tidak mengekspor instance secara langsung. Capture script memakai
-# page.evaluate (shared module map) untuk menangkap instance saat service object
-# halaman membuat request, lalu bridge membacanya dari window global.
+# Capture dan bridge harus memakai main world yang sama. Module yang dapat
+# diimpor dari isolated world belum tentu memakai prototype milik halaman.
 _API_CAPTURE_JS = r"""
 async (moduleUrl) => {
-    if (window.__citadelApiClient) return true;
+    const isApi = value => value?.defaults?.baseURL === '/api/v1'
+        && !!value.interceptors && typeof value.get === 'function'
+        && typeof value.request === 'function';
+    if (isApi(window.__citadelApiClient)) return true;
     const mod = await import(moduleUrl);
+    const exported = Object.values(mod).find(isApi);
+    if (exported) { window.__citadelApiClient = exported; return true; }
+
     const axios = Object.values(mod).find(v => typeof v?.Axios === 'function'
         && typeof v.Axios.prototype?.request === 'function');
-    if (!axios) return false;
+    if (!axios) return 'client-export-missing';
     const proto = axios.Axios.prototype;
     const keys = Object.getOwnPropertyNames(proto)
         .filter(k => k !== 'constructor' && typeof proto[k] === 'function');
@@ -68,10 +73,7 @@ async (moduleUrl) => {
         const orig = proto[key];
         originals.set(key, orig);
         proto[key] = function(...args) {
-            if (!captured && this && this.defaults
-                && this.defaults.baseURL === '/api/v1' && this.interceptors) {
-                captured = this;
-            }
+            if (!captured && isApi(this)) captured = this;
             return orig.apply(this, args);
         };
     }
@@ -106,28 +108,6 @@ _API_BRIDGE_JS = r"""
     node.setAttribute('hidden', 'hidden');
     document.documentElement.appendChild(node);
 
-    let apiPromise = null;
-
-    function isApi(value) {
-        return !!value && !!value.defaults && value.defaults.baseURL === '/api/v1'
-            && !!value.interceptors && typeof value.request === 'function';
-    }
-
-    function api() {
-        if (!apiPromise) {
-            apiPromise = (async () => {
-                if (window.__citadelApiClient && isApi(window.__citadelApiClient)) {
-                    return window.__citadelApiClient;
-                }
-                const module = await import(__ENV_MODULE_URL__);
-                const instance = Object.values(module).find(isApi);
-                if (!instance) throw new Error('instance axios baseURL /api/v1 tidak ditemukan');
-                return instance;
-            })().catch(error => { apiPromise = null; throw error; });
-        }
-        return apiPromise;
-    }
-
     function bodyText(data) {
         if (typeof data === 'string') return data;
         try { return JSON.stringify(data); } catch (e) { return ''; }
@@ -145,7 +125,8 @@ _API_BRIDGE_JS = r"""
             'data-response', JSON.stringify(Object.assign({ id: request.id }, payload)));
         const maxText = request.maxText;
         try {
-            const client = await api();
+            const client = window.__citadelApiClient;
+            if (!client) throw new Error('client API Comix tidak tersedia pada dokumen aktif');
             const response = await client.get(request.path, {
                 params: request.params || {},
                 timeout: request.timeoutMs,
@@ -387,6 +368,7 @@ async def cmd_open(host, msg):
         persistent_context=True,
         user_data_dir=pdir,
         headless=headless,
+        main_world_eval=provider == "comix",
         humanize=True,
         os="windows",
         disable_coop=True,
@@ -520,11 +502,17 @@ async def _ensure_bridge(page, session):
             "API_CLIENT_UNAVAILABLE",
             "modul API Comix tidak ditemukan pada dokumen aktif")
 
-    await page.evaluate(_API_CAPTURE_JS, env_url)
+    captured = await page.evaluate("mw:" + _API_CAPTURE_JS, env_url)
+    if captured == "client-export-missing":
+        raise PyhostError(
+            "COMIX_CLIENT_EXPORT_MISSING",
+            "Comix Browse loaded, but its web client has changed. Citadel cannot read the results from this browser session.")
+    if captured is not True:
+        raise PyhostError(
+            "API_CLIENT_UNAVAILABLE",
+            "client API Comix tidak ditemukan pada dokumen aktif")
 
-    bridge = _API_BRIDGE_JS.replace(
-        "__ENV_MODULE_URL__", json.dumps(env_url))
-    await page.add_script_tag(content=bridge)
+    await page.add_script_tag(content=_API_BRIDGE_JS)
     if not await page.evaluate(present):
         raise PyhostError(
             "API_BRIDGE_FAILED",

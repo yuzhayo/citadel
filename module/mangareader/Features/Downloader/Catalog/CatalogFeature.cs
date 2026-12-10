@@ -371,22 +371,39 @@ public sealed class CatalogFeature
         CancellationToken cancellationToken)
     {
         var source = CurrentSource();
-        if (source is null) return;
+        if (source is null || cancellationToken.IsCancellationRequested) return;
 
+        NextBrowseGeneration();
         var generation = NextActionGeneration();
-        Mutate(state => state with { IsActionBusy = true, ErrorMessage = null });
+        Mutate(state => state with
+        {
+            IsDetailOpen = true,
+            Detail = new RemoteTitleDetail(summary, null, [], []),
+            Groups = [],
+            SelectedGroup = null,
+            Chapters = [],
+            SelectedChapterIds = [],
+            IsBrowseBusy = false,
+            IsActionBusy = true,
+            StatusMessage = state.IsBrowseBusy ? null : state.StatusMessage,
+            ErrorMessage = null,
+        });
 
         try
         {
             var detail = await source.GetTitleAsync(summary.Identity, cancellationToken)
                 .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!MutateAction(generation, state => state with { Detail = detail })) return;
+            if (IsActionStale(generation)) return;
+
             var groups = await source.GetGroupsAsync(summary.Identity, cancellationToken)
                 .ConfigureAwait(false);
-            if (IsActionStale(generation)) return;
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (groups.Count == 0)
             {
-                Mutate(state => state with
+                MutateAction(generation, state => state with
                 {
                     IsActionBusy = false,
                     ErrorMessage = "Title ini tidak punya group chapter yang tersedia.",
@@ -394,29 +411,23 @@ public sealed class CatalogFeature
                 return;
             }
 
-            Mutate(state => state with
+            if (!MutateAction(generation, state => state with
             {
-                IsDetailOpen = true,
-                Detail = detail,
                 Groups = groups,
                 SelectedGroup = groups[0].Identity,
-                Chapters = [],
-                SelectedChapterIds = [],
-                IsActionBusy = false,
                 HasLibraryRoot = _hasLibraryRoot(),
-            });
+            })) return;
 
             await LoadChaptersAsync(source, summary.Identity, groups[0].Identity, generation, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (!IsActionStale(generation)) Mutate(state => state with { IsActionBusy = false });
+            MutateAction(generation, state => state with { IsActionBusy = false });
         }
         catch (Exception exception)
         {
-            if (IsActionStale(generation)) return;
-            Mutate(state => state with
+            MutateAction(generation, state => state with
             {
                 ErrorMessage = exception.GetBaseException().Message,
                 IsActionBusy = false,
@@ -585,23 +596,23 @@ public sealed class CatalogFeature
         int actionGeneration,
         CancellationToken cancellationToken)
     {
+        if (IsActionStale(actionGeneration)) return;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var chapters = await source
                 .GetChaptersAsync(title, group, cancellationToken)
                 .ConfigureAwait(false);
-            if (IsActionStale(actionGeneration)) return;
-
-            Mutate(state => state with { Chapters = chapters, IsActionBusy = false });
+            cancellationToken.ThrowIfCancellationRequested();
+            MutateAction(actionGeneration, state => state with { Chapters = chapters, IsActionBusy = false });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (!IsActionStale(actionGeneration)) Mutate(state => state with { IsActionBusy = false });
+            MutateAction(actionGeneration, state => state with { IsActionBusy = false });
         }
         catch (Exception exception)
         {
-            if (IsActionStale(actionGeneration)) return;
-            Mutate(state => state with
+            MutateAction(actionGeneration, state => state with
             {
                 ErrorMessage = exception.GetBaseException().Message,
                 IsActionBusy = false,
@@ -638,6 +649,18 @@ public sealed class CatalogFeature
 
     private bool IsActionStale(int generation) =>
         Volatile.Read(ref _actionGeneration) != generation;
+
+    private bool MutateAction(int generation, Func<CatalogState, CatalogState> map)
+    {
+        lock (_gate)
+        {
+            if (IsActionStale(generation)) return false;
+            _state = map(_state);
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
 
     private void Mutate(Func<CatalogState, CatalogState> map)
     {

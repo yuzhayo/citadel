@@ -1,6 +1,9 @@
 using System.IO;
 using System.Text.Json.Nodes;
 using Module.Mangareader.Features.Downloader;
+using Module.Mangareader.Features.Downloader.Catalog;
+using Module.Mangareader.Features.Downloader.FilterSearch;
+using Module.Mangareader.Features.Downloader.Sources;
 using Module.Mangareader.Sources;
 using Module.Mangareader.Features.Downloader.Sources.Comix;
 using Module.Mangareader.ShareLogic;
@@ -94,6 +97,109 @@ public sealed class ComixDetailContractTests
       }
     }
     """;
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(503)]
+    [InlineData(null)]
+    public async Task OpeningAComixResultShowsItsTitleBeforeTheProviderAnswers(int? status)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "comix-detail-open-" + Guid.NewGuid().ToString("N"));
+        var replyToTitle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replyToChapters = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredChapters = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<string>();
+
+        try
+        {
+            using var client = new DownloaderPyHostClient(root,
+                new ProxyPoolAdapter("Downloader", Path.Combine(root, "unused-proxy.txt")),
+                (_, _) => Task.FromResult(new JsonObject { ["session"] = "s1" }),
+                async (command, input, _) =>
+                {
+                    Assert.Equal("downloader.api", command);
+                    var path = new Uri(input["url"]!.GetValue<string>()).AbsolutePath;
+                    requests.Add(path);
+                    if (path == "/api/v1/manga/50xj7")
+                    {
+                        await replyToTitle.Task;
+                        return new JsonObject
+                        {
+                            ["status"] = status ?? 200,
+                            ["is_json"] = true,
+                            ["json"] = JsonNode.Parse(DetailPayload),
+                        };
+                    }
+
+                    Assert.Equal("/api/v1/manga/50xj7/chapters", path);
+                    enteredChapters.SetResult();
+                    await replyToChapters.Task;
+                    var chapters = JsonNode.Parse(ChaptersPayload)!;
+                    chapters["meta"]!["hasNext"] = false;
+                    return new JsonObject { ["status"] = 200, ["is_json"] = true, ["json"] = chapters };
+                });
+            var source = new ComixSource(client);
+            var registry = new MangaSourceRegistry([
+                new MangaSourceRegistration(source, () => new NoFilterContribution()),
+            ]);
+            var catalog = new CatalogFeature(registry, () => false);
+            catalog.SelectSource(source.Id);
+            var summary = new RemoteTitleSummary(Title, "Title from the result card", null, "Ch. 20");
+            var open = catalog.OpenTitleAsync(summary, CancellationToken.None);
+
+            try
+            {
+                Assert.True(catalog.State.IsDetailOpen);
+                Assert.Same(summary, catalog.State.Detail!.Summary);
+                Assert.True(catalog.State.IsActionBusy);
+                Assert.Empty(catalog.State.Chapters);
+
+                if (status is null) catalog.Back();
+                replyToTitle.SetResult();
+                if (status == 200)
+                {
+                    await enteredChapters.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    Assert.Equal("Lucky Bitch", catalog.State.Detail!.Summary.DisplayName);
+                    Assert.True(catalog.State.IsActionBusy);
+                    replyToChapters.SetResult();
+                }
+                await open.WaitAsync(TimeSpan.FromSeconds(3));
+
+                Assert.Equal(status is not null, catalog.State.IsDetailOpen);
+                Assert.False(catalog.State.IsActionBusy);
+                if (status == 200)
+                {
+                    Assert.Null(catalog.State.ErrorMessage);
+                    Assert.Equal("DivaScans", catalog.State.Groups[0].DisplayName);
+                    Assert.Equal(2, catalog.State.Chapters.Count);
+                    Assert.Equal(["/api/v1/manga/50xj7", "/api/v1/manga/50xj7/chapters"], requests);
+                }
+                else if (status == 503)
+                {
+                    Assert.Contains("503", catalog.State.ErrorMessage);
+                    Assert.Same(summary, catalog.State.Detail!.Summary);
+                    Assert.Empty(catalog.State.Chapters);
+                    Assert.Equal(["/api/v1/manga/50xj7"], requests);
+                }
+                else
+                {
+                    Assert.Null(catalog.State.Detail);
+                    Assert.Null(catalog.State.ErrorMessage);
+                    Assert.Equal(["/api/v1/manga/50xj7"], requests);
+                }
+            }
+            finally
+            {
+                replyToTitle.TrySetResult();
+                replyToChapters.TrySetResult();
+                await open;
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task GroupsAndSelectedGroupReuseOneChapterPaginationResult()
@@ -264,12 +370,26 @@ public sealed class ComixDetailContractTests
             },
             manifest.Pages.Select(page => page.Url).ToArray());
         Assert.Equal(chapter, manifest.Chapter);
+        Assert.Equal("https://comix.ws/title/50xj7-lucky-bitch/11312240-chapter-20", manifest.ReaderUrl);
         Assert.Equal("https://comix.ws/", manifest.RequestHeaders["Referer"]);
         Assert.StartsWith("sha256:", manifest.ManifestHash, StringComparison.Ordinal);
 
         // No scramble descriptor was captured, so pages carry no transform and
         // the fetched bytes are kept exactly as they arrive.
         Assert.All(manifest.Pages, page => Assert.Null(page.Transform));
+    }
+
+    [Theory]
+    [InlineData("https://other.example/title/50xj7-lucky-bitch/11312240-chapter-20")]
+    [InlineData("/title/50xj7-lucky-bitch/11302252-chapter-19")]
+    public void ReaderLinkMustMatchTheSelectedComixChapter(string readerLink)
+    {
+        var chapter = new RemoteChapterIdentity(
+            "comix", Title, "11312240", "20", new RemoteGroupIdentity("comix", "1387"));
+        var payload = JsonNode.Parse(ManifestPayload)!.AsObject();
+        payload["url"] = readerLink;
+
+        Assert.Throws<ComixContractException>(() => ComixSource.ReadManifest(payload, chapter));
     }
 
     [Fact]

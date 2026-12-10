@@ -1,6 +1,8 @@
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
+using CitadelBridge;
+using Module.Mangareader.Features.Downloader.Sources;
 using Module.Mangareader.Sources;
 using Module.Mangareader.ShareLogic;
 
@@ -102,7 +104,7 @@ public sealed class PageTransport : IDisposable
         string? referer, IReadOnlyDictionary<string, string>? headers, CancellationToken token) =>
         _independent!.FetchAsync(page,
             (lease, ct) => FetchNativeAsync(page, path, referer, headers, ct, lease),
-            ct => FetchBrowserFallbackAsync(page, path, referer, ct), token);
+            ct => FetchBrowserFallbackAsync(page, path, referer, headers, ct), token);
 
     internal async Task<PageFetchResult> FetchRenderedAsync(RemotePage page, CancellationToken cancellationToken)
     {
@@ -161,10 +163,7 @@ public sealed class PageTransport : IDisposable
         deadline.CancelAfter(timeout);
         var requestToken = deadline.Token;
         using var request = new HttpRequestMessage(HttpMethod.Get, page.Url);
-        if (!string.IsNullOrWhiteSpace(referer))
-        {
-            request.Headers.TryAddWithoutValidation("Referer", referer);
-        }
+        request.Headers.Referrer = ResolveReferer(referer, manifestHeaders);
 
         if (manifestHeaders is not null)
         {
@@ -287,6 +286,7 @@ public sealed class PageTransport : IDisposable
         RemotePage page,
         string relativePath,
         string? referer,
+        IReadOnlyDictionary<string, string>? manifestHeaders,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(page);
@@ -298,7 +298,7 @@ public sealed class PageTransport : IDisposable
                 .FetchToStagingAsync(
                     page.Url,
                     Path.GetRelativePath(_stagingRoot, target),
-                    referer,
+                    ResolveReferer(referer, manifestHeaders)?.AbsoluteUri,
                     _useProxy,
                     cancellationToken)
                  .ConfigureAwait(false);
@@ -310,6 +310,32 @@ public sealed class PageTransport : IDisposable
             return Failure(PageFetchOutcome.NetworkFailed, "browser fallback failed: " + exception.Message);
         }
 
+        return await ValidateBrowserFetchAsync(evidence, target, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<PageFetchResult> FetchReaderPageAsync(
+        IChapterReaderCapture reader, RemotePage page, string relativePath, CancellationToken cancellationToken)
+    {
+        var target = _browser.ResolveContained(relativePath);
+        try
+        {
+            var evidence = await reader.SavePageAsync(page, relativePath, cancellationToken).ConfigureAwait(false);
+            if (evidence.Path is not null && !string.Equals(evidence.Path, target, StringComparison.OrdinalIgnoreCase))
+            {
+                return Failure(PageFetchOutcome.NetworkFailed, "reader staged the image at an unexpected path");
+            }
+            return await ValidateBrowserFetchAsync(evidence, target, cancellationToken).ConfigureAwait(false);
+        }
+        catch (PyHostException exception)
+        {
+            return Failure(exception.Code == "PAGE_TOO_LARGE" ? PageFetchOutcome.TooLarge : PageFetchOutcome.NetworkFailed,
+                exception.Message);
+        }
+    }
+
+    private static async Task<PageFetchResult> ValidateBrowserFetchAsync(
+        BrowserFetchEvidence evidence, string target, CancellationToken cancellationToken)
+    {
         var status = evidence.Status;
         if (status is 404 or 410) return Failure(PageFetchOutcome.NotFound, $"HTTP {status}");
         if (status is 401 or 403) return Failure(PageFetchOutcome.Rejected, $"HTTP {status}");
@@ -347,6 +373,20 @@ public sealed class PageTransport : IDisposable
             null,
             UsedBrowserFallback: true,
             ResponseHeaders: evidence.ResponseHeaders);
+    }
+
+    // An explicit caller override takes precedence. Other providers declare
+    // their chapter URL in the manifest, including after serialization.
+    private static Uri? ResolveReferer(string? referer, IReadOnlyDictionary<string, string>? headers)
+    {
+        var value = string.IsNullOrWhiteSpace(referer)
+            ? headers?.FirstOrDefault(header => string.Equals(header.Key, "Referer", StringComparison.OrdinalIgnoreCase)).Value
+            : referer;
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https"
+            && uri.UserInfo.Length == 0
+                ? uri
+                : null;
     }
 
     private static IReadOnlyDictionary<string, string> CopyResponseHeaders(

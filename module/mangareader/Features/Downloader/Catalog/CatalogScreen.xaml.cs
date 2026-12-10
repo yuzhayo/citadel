@@ -44,9 +44,7 @@ public partial class CatalogScreen : UserControl, IDisposable
     private const int CoverPixelWidth = 320;
 
     private readonly ObservableCollection<RemoteTitleCardModel> _cards = [];
-    private readonly ViewModePreferenceStore _viewModeStore = new(
-        "Downloader.Catalog.ViewMode",
-        "downloader-catalog-view-mode.json");
+    private readonly ViewModePreferenceStore _viewModeStore;
     private readonly Dictionary<string, RemoteTitleCardModel> _cardsByIdentity = new(StringComparer.Ordinal);
     // A failed poster is terminal for the displayed browse result. Repeating it
     // in the background is both misleading and unsafe for provider traffic.
@@ -75,7 +73,13 @@ public partial class CatalogScreen : UserControl, IDisposable
     private bool _disposed;
 
     public CatalogScreen()
+        : this(new ViewModePreferenceStore("Downloader.Catalog.ViewMode", "downloader-catalog-view-mode.json"))
     {
+    }
+
+    internal CatalogScreen(ViewModePreferenceStore viewModeStore)
+    {
+        _viewModeStore = viewModeStore;
         InitializeComponent();
         ResultsList.ItemsSource = _cards;
         ResultsTable.ItemsSource = _cards;
@@ -310,17 +314,27 @@ public partial class CatalogScreen : UserControl, IDisposable
 
     private async void TitleCard_Click(object sender, RoutedEventArgs e)
     {
-        if (_disposed || _catalog is null) return;
+        var catalog = _catalog;
+        if (_disposed || catalog is null) return;
         if ((sender as FrameworkElement)?.Tag is not RemoteTitleCardModel card) return;
 
         // Remember the anchor so Back restores the exact grid position without
         // a new fetch.
-        _catalog.RememberScrollOffset(ResultsScroll.VerticalOffset);
+        catalog.RememberScrollOffset(ResultsScroll.VerticalOffset);
+        var summary = card.Summary;
+        var key = IdentityKey(summary.Identity);
         await RunActionAsync(async token =>
         {
-            await _catalog.OpenTitleAsync(card.Summary, token);
+            await catalog.OpenTitleAsync(summary, token);
+            if (token.IsCancellationRequested || catalog.State is not { IsDetailOpen: true, Detail: { } detail }
+                || IdentityKey(detail.Summary.Identity) != key) return;
             await RefreshListerAsync(token);
-            await LoadDetailCoverAsync(card.Summary, token);
+            if (!token.IsCancellationRequested
+                && catalog.State is { IsDetailOpen: true, ErrorMessage: null, Detail: { } current }
+                && IdentityKey(current.Summary.Identity) == key)
+            {
+                await LoadDetailCoverAsync(current.Summary, token);
+            }
         });
     }
 
@@ -349,6 +363,7 @@ public partial class CatalogScreen : UserControl, IDisposable
         var returnToManual = _manualDetail;
         var anchor = _catalog.State.ResultsScrollOffset;
         _catalog.Back();
+        _actionCancellation?.Cancel();
 
         ClearDetailPresentation();
         _manualDetail = false;
@@ -569,9 +584,14 @@ public partial class CatalogScreen : UserControl, IDisposable
 
         // Browse pagination belongs only to the catalog result surface. It must
         // not leak below a title's chapter table after the detail replaces it.
-        SetStatus(
-            state.ErrorMessage ?? (state.IsDetailOpen ? null : state.StatusMessage),
-            isError: state.ErrorMessage is not null);
+        var status = state switch
+        {
+            { IsDetailOpen: true, IsActionBusy: true, SelectedGroup: null } => "Opening title and loading source groups…",
+            { IsDetailOpen: true, IsActionBusy: true } => "Loading chapters…",
+            { IsDetailOpen: false } => state.StatusMessage,
+            _ => null,
+        };
+        SetStatus(state.ErrorMessage ?? status, isError: state.ErrorMessage is not null);
     }
 
     /// <summary>
@@ -635,6 +655,7 @@ public partial class CatalogScreen : UserControl, IDisposable
             GroupPicker.ItemsSource = state.Groups;
             GroupPicker.SelectedItem = state.Groups.FirstOrDefault(group =>
                 group.Identity == state.SelectedGroup) ?? state.Groups.FirstOrDefault();
+            GroupPicker.IsEnabled = state.Groups.Count > 0;
         }
         finally
         {
@@ -778,17 +799,14 @@ public partial class CatalogScreen : UserControl, IDisposable
     }
 
     /// <summary>
-    /// Binds the shared detail composition through a Catalog-owned adapter. One
-    /// adapter instance per remote identity survives a re-render, so a cover that
-    /// already decoded is never discarded by a later state change and a stale
-    /// cover can never paint a different title.
+    /// Binds each detail snapshot, including the metadata that replaces the
+    /// initial title summary. An already decoded cover follows its title identity.
     /// </summary>
     private void BindDetail(RemoteTitleDetail detail)
     {
-        var key = IdentityKey(detail.Summary.Identity);
-        if (_detailAdapter is null || !string.Equals(_detailKey, key, StringComparison.Ordinal))
+        if (_detailAdapter is null || !ReferenceEquals(_detailAdapter.Detail, detail))
         {
-            _detailKey = key;
+            _detailKey = IdentityKey(detail.Summary.Identity);
             _detailAdapter = new RemoteTitleDetailAdapter(detail);
             Detail.DataContext = _detailAdapter.Presentation;
         }
@@ -1086,7 +1104,7 @@ public partial class CatalogScreen : UserControl, IDisposable
             {
                 await Dispatcher.InvokeAsync(() =>
                 {
-                    if (!_disposed)
+                    if (!_disposed && _catalog?.State is { IsDetailOpen: false, IsBusy: false, ErrorMessage: null })
                     {
                         SetStatus(
                             $"{_failedCoverKeys.Count} cover tidak dapat dimuat. Jalankan Search atau Start untuk mencoba ulang.",

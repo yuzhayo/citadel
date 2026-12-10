@@ -185,6 +185,10 @@ public sealed record RemoteChapterManifest(
     string ManifestHash,
     IReadOnlyDictionary<string, string> RequestHeaders)
 {
+    [System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReaderUrl { get; init; }
+
     public int PageCount => Pages.Count;
 }
 

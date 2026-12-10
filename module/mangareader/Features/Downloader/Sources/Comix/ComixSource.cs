@@ -469,8 +469,8 @@ public sealed record ComixBrowseQuery : IRemoteBrowseFilter
 /// The Comix adapter: routes, page-context calls, parsing and normalization.
 /// No WPF, no queue, no archive writing.
 /// </summary>
-public sealed class ComixSource(DownloaderPyHostClient client)
-    : IMangaSource, ICatalogSnapshotSource, ICatalogGenreSnapshotSource, IQueueSourceReadiness
+public sealed partial class ComixSource(DownloaderPyHostClient client)
+    : IMangaSource, ICatalogSnapshotSource, ICatalogGenreSnapshotSource, IQueueSourceReadiness, IChapterReaderSource
 {
     /// <summary>
     /// Bound on one chapter listing: 100 captured pages of 20 is 2000 chapters,
@@ -748,11 +748,6 @@ public sealed class ComixSource(DownloaderPyHostClient client)
             }
         }
 
-        var poster = entry[ComixContract.FieldPoster] as JsonObject;
-        var cover = poster is null
-            ? null
-            : ReadString(poster, ComixContract.PosterLarge) ?? ReadString(poster, ComixContract.PosterMedium);
-
         var latest = ReadLong(entry, ComixContract.FieldLatestChapter);
         long? year = ReadLong(entry, ComixContract.FieldYear);
         var updated = ParseRelativeUpdatedAt(
@@ -766,7 +761,7 @@ public sealed class ComixSource(DownloaderPyHostClient client)
             url,
             title,
             alternates,
-            cover,
+            ReadCoverUrl(entry),
             latest,
             latest is > 0 ? "Ch. " + latest.Value.ToString(CultureInfo.InvariantCulture) : null,
             rating,
@@ -1192,7 +1187,10 @@ public sealed class ComixSource(DownloaderPyHostClient client)
             throw new ComixContractException("Comix manifest tidak berisi page sama sekali.");
         }
 
-        return new RemoteChapterManifest(chapter, pages, ManifestHash(chapter, pages), headers);
+        return new RemoteChapterManifest(chapter, pages, ManifestHash(chapter, pages), headers)
+        {
+            ReaderUrl = ResolveReaderUrl(ReadString(entry, ComixContract.FieldUrl), chapter),
+        };
     }
 
     /// <summary>
@@ -1344,24 +1342,44 @@ public sealed class ComixSource(DownloaderPyHostClient client)
             hid,
             CanonicalTitleUrl(ReadString(entry, ComixContract.FieldUrl)));
 
-        var poster = entry[ComixContract.FieldPoster] as JsonObject;
-        var cover = poster is null
-            ? null
-            : ReadString(poster, ComixContract.PosterLarge) ?? ReadString(poster, ComixContract.PosterMedium);
-
         var latest = ReadLong(entry, ComixContract.FieldLatestChapter);
         return new RemoteTitleSummary(
             resolved,
             name,
-            cover,
+            ReadCoverUrl(entry),
             latest is > 0 ? "Ch. " + latest.Value.ToString(CultureInfo.InvariantCulture) : null)
         {
             CoverRequestHeaders = ComixContract.CoverRequestHeaders,
         };
     }
 
-    /// <summary>The origin every canonical title url must belong to, parsed once.</summary>
+    /// <summary>The origin for Comix title links and site-relative covers.</summary>
     private static readonly Uri ComixOrigin = new(ComixContract.BaseUrl);
+
+    private static string? ReadCoverUrl(JsonObject entry) =>
+        entry[ComixContract.FieldPoster] is JsonObject poster
+            ? ResolveCoverUrl(ReadString(poster, ComixContract.PosterLarge))
+                ?? ResolveCoverUrl(ReadString(poster, ComixContract.PosterMedium))
+            : null;
+
+    private static string? ResolveCoverUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (Uri.TryCreate(url, UriKind.Absolute, out var absolute)
+            && absolute.Scheme is "http" or "https"
+            && absolute.UserInfo.Length == 0)
+        {
+            return url;
+        }
+
+        const string coverPath = "/images/covers/";
+        return url.StartsWith(coverPath, StringComparison.Ordinal)
+            && Uri.TryCreate(ComixOrigin, url, out var resolved)
+            && resolved.Authority.Equals(ComixOrigin.Authority, StringComparison.OrdinalIgnoreCase)
+            && resolved.AbsolutePath.StartsWith(coverPath, StringComparison.Ordinal)
+                ? resolved.AbsoluteUri
+                : null;
+    }
 
     /// <summary>
     /// The provider's own title URL, made absolute. Comix reports <c>url</c> as the

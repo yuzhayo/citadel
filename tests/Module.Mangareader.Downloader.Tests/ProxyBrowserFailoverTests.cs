@@ -32,7 +32,7 @@ public sealed class ProxyBrowserFailoverTests : IDisposable
 
         Assert.Equal("s3", session);
         AssertThreeDistinctAttempts(attempts);
-        Assert.All(connectTimeouts, value => Assert.Equal(5000, value));
+        Assert.All(connectTimeouts, value => Assert.Equal(30000, value));
     }
 
     [Fact]

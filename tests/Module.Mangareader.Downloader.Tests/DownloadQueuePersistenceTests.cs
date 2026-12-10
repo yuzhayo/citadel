@@ -297,7 +297,7 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
         feature.Start(pending.JobId);
         await source.NineEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(9, source.ManifestCalls);
-        feature.StopAll();
+        await feature.PauseAndDrainAsync();
     }
 
     [Fact]
@@ -357,6 +357,114 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
         await server;
     }
 
+    [Fact]
+    public async Task PersistentPageFailureRefreshesOnceAndResumeReusesTheSavedPage()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var stopServer = new CancellationTokenSource();
+        var savedPageRequests = 0;
+        var missingPageRequests = 0;
+        var png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJbkAAAAASUVORK5CYII=");
+        var server = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var connection = await listener.AcceptTcpClientAsync(stopServer.Token);
+                    using var stream = connection.GetStream();
+                    using var reader = new StreamReader(stream, leaveOpen: true);
+                    var request = await reader.ReadLineAsync(stopServer.Token);
+                    while (await reader.ReadLineAsync(stopServer.Token) is { Length: > 0 }) { }
+                    if (request?.StartsWith("GET /saved.png ", StringComparison.Ordinal) == true)
+                    {
+                        Interlocked.Increment(ref savedPageRequests);
+                        var header = $"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {png.Length}\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(header), stopServer.Token);
+                        await stream.WriteAsync(png, stopServer.Token);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref missingPageRequests);
+                        await stream.WriteAsync(
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),
+                            stopServer.Token);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stopServer.IsCancellationRequested) { }
+        });
+
+        try
+        {
+            var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+            var chapter = Chapter("1");
+            var source = new BlockingSource
+            {
+                ManifestCallLimit = 2,
+                Manifest = new RemoteChapterManifest(
+                    chapter.Identity with { Title = chapter.Identity.Title with { Slug = string.Empty } },
+                    [new RemotePage(0, "missing", origin + "/missing.png", null, null),
+                     new RemotePage(1, "saved", origin + "/saved.png", null, null)],
+                    "sha256:same-manifest",
+                    new Dictionary<string, string>()),
+            };
+            var sources = new MangaSourceRegistry([
+                new MangaSourceRegistration(source, () => throw new NotSupportedException()),
+            ]);
+
+            string jobId;
+            using (var queue = CreateFeature(sources, commitRoot: true))
+            {
+                Assert.Equal(1, queue.QueueChapters(Title(), OfficialGroup(), [chapter], "Some Folder").Queued);
+                jobId = Assert.Single(queue.Snapshot()).JobId;
+                queue.Start(jobId);
+                await AssertPageFailureAsync(queue);
+                Assert.Equal(2, source.ManifestCalls);
+                Assert.Equal(2, Volatile.Read(ref missingPageRequests));
+                Assert.Equal(1, Volatile.Read(ref savedPageRequests));
+            }
+
+            source.ManifestCallLimit = 3;
+            using var resumed = CreateFeature(sources);
+            resumed.Resume(jobId);
+            await AssertPageFailureAsync(resumed);
+            Assert.Equal(3, source.ManifestCalls);
+            Assert.Equal(4, Volatile.Read(ref missingPageRequests));
+            Assert.Equal(1, Volatile.Read(ref savedPageRequests));
+        }
+        finally
+        {
+            stopServer.Cancel();
+            await server;
+        }
+    }
+
+    private static async Task AssertPageFailureAsync(DownloadQueueFeature queue)
+    {
+        var failed = new TaskCompletionSource<DownloadJobRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observe(object? sender, EventArgs args)
+        {
+            var job = Assert.Single(queue.Snapshot());
+            if (job.State == DownloadJobState.Failed) failed.TrySetResult(job);
+        }
+
+        queue.QueueSummaryChanged += Observe;
+        try
+        {
+            Observe(null, EventArgs.Empty);
+            var job = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(job.CompletedPages == 1, job.Warning);
+            Assert.Contains("Page 1: HTTP 404", job.Warning);
+        }
+        finally
+        {
+            queue.QueueSummaryChanged -= Observe;
+        }
+    }
+
     /// <summary>
     /// A provider double that parks inside its manifest call, which is what puts a job
     /// genuinely in flight so the queue has a running cancellation source to protect.
@@ -392,8 +500,11 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
 
     private sealed class BlockingSource : IMangaSource
     {
+        private int _manifestCalls;
         public bool HoldCancellation { get; init; }
         public RemoteChapterManifest? Manifest { get; init; }
+        public int ManifestCallLimit { get; set; } = int.MaxValue;
+        public int ManifestCalls => Volatile.Read(ref _manifestCalls);
         public TaskCompletionSource ManifestReturned { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<RemoteChapterManifest> Completion { get; } =
@@ -413,6 +524,8 @@ public sealed class DownloadQueuePersistenceTests : IDisposable
             RemoteChapterIdentity chapter,
             CancellationToken cancellationToken)
         {
+            if (Interlocked.Increment(ref _manifestCalls) > ManifestCallLimit)
+                throw new InvalidOperationException("Unexpected extra manifest refresh.");
             if (Manifest is not null)
             {
                 ManifestReturned.TrySetResult();
