@@ -1,6 +1,6 @@
 # Citadel agent contract
 
-**Latest change:** MangaReader's Comix queue saves responses from the selected chapter's live reader tab. Both browser modes produced a complete CBZ from a saved page list; fresh Browse is blocked by Comix's changed web client. Checks: `dotnet test tests/Module.Mangareader.Downloader.Tests` and `python -m pytest tests/Module.Mangareader.Downloader.Tests/test_browser_transport.py`.
+**Latest change:** MangaReader's Comix Downloader falls back to reading the displayed Browse, title, and chapter pages in its active browser session when the site no longer exposes the expected client. The running Citadel window showed live titles and chapters. Checks: `dotnet test tests/Module.Mangareader.Downloader.Tests` and `python -m pytest tests/Module.Mangareader.Downloader.Tests/test_browser_transport.py`.
 
 Before discussing, planning, implementing, refactoring, reviewing, or auditing
 Citadel work, read every matching local skill completely. Load generic Yuzskill

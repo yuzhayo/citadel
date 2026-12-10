@@ -839,8 +839,11 @@ public sealed partial class ComixSource(DownloaderPyHostClient client)
             AppendKey(query, ComixContract.KeyKeyword, request.Query.Trim());
         }
 
-        var result = await GetResultAsync(ComixContract.RouteBrowse, query.ToString(), cancellationToken)
-            .ConfigureAwait(false);
+        var result = await ReadCatalogAsync(
+            () => GetResultAsync(ComixContract.RouteBrowse, query.ToString(), cancellationToken),
+            generation => ReadCatalogPageInBrowserAsync(
+                "browse", BrowsePageUrl(request, filter), request.Page, generation, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         return ReadCatalogPage(result, request.Page);
     }
 
@@ -938,8 +941,16 @@ public sealed partial class ComixSource(DownloaderPyHostClient client)
             CultureInfo.InvariantCulture,
             ComixContract.RouteTitle,
             Uri.EscapeDataString(title.TitleHid));
-        var entry = await GetResultAsync(route, string.Empty, cancellationToken).ConfigureAwait(false);
-        return ReadTitleDetail(entry, title);
+        return await ReadCatalogAsync(async () =>
+        {
+            var entry = await GetResultAsync(route, string.Empty, cancellationToken).ConfigureAwait(false);
+            return ReadTitleDetail(entry, title);
+        }, async generation =>
+        {
+            var page = await ReadTitlePageAsync(title, generation, cancellationToken).ConfigureAwait(false);
+            var (entry, identity) = ReadPageTitle(page, title);
+            return ReadTitleDetail(entry, identity);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Decodes the captured title detail payload.</summary>
@@ -971,9 +982,13 @@ public sealed partial class ComixSource(DownloaderPyHostClient client)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(title);
-        var chapters = await ReadChaptersAsync(title, cancellationToken).ConfigureAwait(false);
-        RememberChapters(title, chapters);
-        return ReadGroups(chapters);
+        return await ReadCatalogAsync(async () =>
+        {
+            var chapters = await ReadChaptersAsync(title, cancellationToken).ConfigureAwait(false);
+            RememberChapters(title, chapters);
+            return ReadGroups(chapters);
+        }, generation => ReadPageGroupsAsync(title, generation, cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1007,13 +1022,17 @@ public sealed partial class ComixSource(DownloaderPyHostClient client)
     {
         ArgumentNullException.ThrowIfNull(title);
         ArgumentNullException.ThrowIfNull(group);
-        var chapters = RecallChapters(title);
-        if (chapters is null)
+        return await ReadCatalogAsync(async () =>
         {
-            chapters = await ReadChaptersAsync(title, cancellationToken).ConfigureAwait(false);
-            RememberChapters(title, chapters);
-        }
-        return ReadGroupChapters(chapters, title, group);
+            var chapters = RecallChapters(title);
+            if (chapters is null)
+            {
+                chapters = await ReadChaptersAsync(title, cancellationToken).ConfigureAwait(false);
+                RememberChapters(title, chapters);
+            }
+            return ReadGroupChapters(chapters, title, group);
+        }, generation => ReadPageChaptersAsync(title, group, generation, cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void RememberChapters(

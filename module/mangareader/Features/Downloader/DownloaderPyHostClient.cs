@@ -451,6 +451,13 @@ public sealed class DownloaderPyHostClient : IDisposable
             ApiTimeout,
             cancellationToken);
 
+    internal Task<JsonObject> ReadComixCatalogPageAsync(
+        JsonObject request, long generation, CancellationToken cancellationToken) =>
+        SendOnSessionAsync("downloader.comix.catalog_page",
+            payload => payload["request"] = request,
+            payload => payload["timeout_ms"] = (int)ApiTimeout.TotalMilliseconds - 5000,
+            ApiTimeout, cancellationToken, requiredProvider: "comix", requiredGeneration: generation);
+
     /// <summary>
     /// Browser-context fetch of one page into staging. The destination is
     /// validated here and again in Python, and only evidence comes back.

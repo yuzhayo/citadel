@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json.Nodes;
+using CitadelBridge;
 using Module.Mangareader.Features.Downloader;
 using Module.Mangareader.Features.Downloader.Catalog;
 using Module.Mangareader.Features.Downloader.FilterSearch;
@@ -242,6 +243,80 @@ public sealed class ComixDetailContractTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ChangedClientUsesTheSameBrowserToReadBrowseTitleAndChapters()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "comix-catalog-page-" + Guid.NewGuid().ToString("N"));
+        var commands = new List<string>();
+        var opened = 0;
+        try
+        {
+            using var client = new DownloaderPyHostClient(root, new ProxyPoolAdapter("Downloader"),
+                (_, _) =>
+                {
+                    opened++;
+                    return Task.FromResult(new JsonObject { ["session"] = "s1" });
+                },
+                (command, payload, _) =>
+                {
+                    Assert.Equal("s1", payload["session"]!.GetValue<string>());
+                    if (command == "downloader.api")
+                    {
+                        commands.Add(command);
+                        throw new PyHostException("COMIX_CLIENT_EXPORT_MISSING", "The site's client changed.");
+                    }
+
+                    Assert.Equal("downloader.comix.catalog_page", command);
+                    var request = payload["request"]!.AsObject();
+                    var kind = request["kind"]!.GetValue<string>();
+                    var url = request["url"]!.GetValue<string>();
+                    commands.Add(kind);
+                    if (kind == "browse")
+                    {
+                        Assert.Contains("q=Lucky%20Bitch", url);
+                        return Task.FromResult(JsonNode.Parse("""
+                            { "items": [{ "hid": "50xj7", "title": "Lucky Bitch", "url": "https://comix.ws/title/50xj7-lucky-bitch" }], "meta": { "hasNext": false } }
+                            """)!.AsObject());
+                    }
+
+                    if (kind == "title")
+                    {
+                        Assert.Equal("https://comix.ws/title/50xj7-lucky-bitch", url);
+                        return Task.FromResult(new JsonObject
+                        {
+                            ["detail"] = JsonNode.Parse(DetailPayload),
+                            ["groups"] = JsonNode.Parse("""[{ "id": 1387, "name": "DivaScans" }]"""),
+                        });
+                    }
+
+                    Assert.Equal("chapters", kind);
+                    Assert.EndsWith("?group_id=1387", url);
+                    var chapters = JsonNode.Parse(ChaptersPayload)!.AsObject();
+                    chapters["detail"] = JsonNode.Parse(DetailPayload);
+                    chapters["meta"]!["hasNext"] = false;
+                    return Task.FromResult(chapters);
+                });
+
+            var source = new ComixSource(client);
+            var browse = await source.BrowseAsync(new RemoteBrowseRequest("Lucky Bitch", 1, null), CancellationToken.None);
+            var result = Assert.Single(browse.Items);
+            var detail = await source.GetTitleAsync(result.Identity, CancellationToken.None);
+            Assert.Equal("119397", detail.Summary.Identity.TitleId);
+            var groups = await source.GetGroupsAsync(result.Identity, CancellationToken.None);
+            var group = Assert.Single(groups);
+            var chapters = await source.GetChaptersAsync(result.Identity, group.Identity, CancellationToken.None);
+
+            Assert.Equal(["11312240", "11302252"], chapters.Select(chapter => chapter.Identity.ChapterId));
+            Assert.All(chapters, chapter => Assert.Equal("119397", chapter.Identity.Title.TitleId));
+            Assert.Equal(["downloader.api", "browse", "title", "title", "chapters"], commands);
+            Assert.Equal(1, opened);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 

@@ -10,7 +10,7 @@ pembersihan browser sudah dijamin jalur ``_drop_session``/``close_all`` milik
 core yang juga berjalan saat EOF dan shutdown.
 """
 
-from mangareader_downloader import browser, comix_reader
+from mangareader_downloader import browser, comix_catalog, comix_reader
 
 OWNER = "mangareader.downloader"
 
@@ -19,6 +19,7 @@ COMMANDS = {
     "downloader.api": browser.cmd_api,
     "downloader.fetch": browser.cmd_fetch,
     "downloader.render": browser.cmd_render,
+    "downloader.comix.catalog_page": comix_catalog.read_page,
     "downloader.comix.reader_page": comix_reader.save_page,
     "downloader.comix.reader_close": comix_reader.close_reader,
     "downloader.close": browser.cmd_close,
