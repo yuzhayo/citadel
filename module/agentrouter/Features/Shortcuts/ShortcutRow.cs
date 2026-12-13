@@ -74,15 +74,14 @@ internal sealed class ShortcutRow
 
     public bool HasLoginCredentials => HasPat && UserId is > 0;
 
-    public string LoginDisplay => Login is null
-        || !Login.Verified
-        || !string.Equals(Login.LocalDate, DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            ? "—"
-            : Login.Success ? "✓" : "✗";
+    /// <summary>True only when today's cell shows the success symbol.</summary>
+    public bool IsCheckedToday => LoginCell.IsCheckedToday(Login, DateTime.Now);
+
+    public string LoginDisplay => LoginCell.Symbol(Login, DateTime.Now);
 
     public string LoginToolTip => Login is null
         ? "belum pernah dicek"
-        : !string.Equals(Login.LocalDate, DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal)
+        : !LoginCell.IsToday(Login, DateTime.Now)
             ? $"hasil {Login.LocalDate} sudah kedaluwarsa"
             : Login.Detail;
 

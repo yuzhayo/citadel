@@ -37,10 +37,10 @@ public partial class ShortcutsView : UserControl, IDisposable
     /// <summary>Header format for the Login column: day, month, year.</summary>
     private const string HeaderDateFormat = "dd-MM-yyyy";
     private bool _disposed;
-    private bool _claimAllRunning;
     private bool _claimRunning;
     private bool _claimStopRequested;
     private bool _batchRunning;
+    private CancellationTokenSource? _delayCancellation;
 
     internal ShortcutsView(ShortcutCatalog catalog, AgentProxyPool pool,
         IAgentRouterClaimService claims)
@@ -197,59 +197,96 @@ public partial class ShortcutsView : UserControl, IDisposable
             return;
         }
 
-        _claimAllRunning = true;
-        _claimRunning = true;
-        _claimStopRequested = false;
-        var profiles = _rows.Where(row => row.Exists)
-            .OrderBy(_ => Random.Shared.Next())
+        // The queue is fixed when the button is pressed: every row whose cell
+        // is not the success symbol. A row that ends in ✗ or — stays "not
+        // checked" and is picked up by the next run, not retried in this one.
+        var queue = _rows
+            .Where(row => row.Exists && !row.IsCheckedToday)
+            .Select(row => row.ProfileId)
             .ToArray();
-        BeginBatch("Claim all", profiles.Length);
+        BeginBatch("Claim all", queue.Length);
+        if (queue.Length == 0)
+        {
+            FinishBatch("Claim all selesai",
+                "Tidak ada profil yang belum dicek.", 0);
+            return;
+        }
+
+        _claimStopRequested = false;
+        var headless = ShowBrowserToggle.IsChecked != true;
+        using var delayCancellation = new CancellationTokenSource();
+        _delayCancellation = delayCancellation;
+
+        var completed = 0;
         try
         {
-            var headless = ShowBrowserToggle.IsChecked != true;
-            var completed = 0;
-            var succeeded = 0;
-            var failed = 0;
-            foreach (var row in profiles)
+            foreach (var profileId in queue)
             {
-                if (_claimStopRequested)
+                if (_disposed || _claimStopRequested)
                 {
                     break;
                 }
-                UpdateBatchProgress(completed, profiles.Length,
-                    $"{completed}/{profiles.Length} selesai · mengklaim {row.Account}");
+
+                // Refresh() rebuilds every row after each claim, so the queue
+                // carries ids and the live row is found again by id.
+                var row = FindRow(profileId);
+                if (row is null)
+                {
+                    completed++;
+                    continue;
+                }
+
+                UpdateBatchProgress(completed, queue.Length,
+                    $"{completed}/{queue.Length} selesai · mengklaim {row.Account}");
+                await ClaimRowAsync(row, headless);
+                completed++;
+
+                var after = FindRow(profileId);
+                UpdateBatchProgress(completed, queue.Length,
+                    after?.IsCheckedToday == true
+                        ? $"{completed}/{queue.Length} selesai · {row.Account} ✓"
+                        : $"{completed}/{queue.Length} selesai · {row.Account} masih belum checked");
+
+                if (_claimStopRequested || completed >= queue.Length)
+                {
+                    continue;
+                }
+
+                // One random pause between rows so the accounts are not hit
+                // back to back. Stop cancels this wait immediately.
+                var delay = TimeSpan.FromSeconds(Random.Shared.Next(10, 31));
+                UpdateBatchProgress(completed, queue.Length,
+                    $"{completed}/{queue.Length} selesai · menunggu {delay.TotalSeconds:0} detik");
                 try
                 {
-                    var result = await _claims.ClaimAsync(
-                        row.ProfileId, headless, ResolveProxy(row.SelectedProxy));
-                    if (result.Outcome == "saved") succeeded++;
-                    else failed++;
+                    await Task.Delay(delay, delayCancellation.Token);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Continue the sequential batch; the row-level claim method
-                    // reports an unknown outcome and the remaining rows still run.
-                    failed++;
+                    break;
                 }
-                completed++;
-                UpdateBatchProgress(completed, profiles.Length,
-                    $"{completed}/{profiles.Length} selesai · {succeeded} berhasil · {failed} gagal");
             }
 
-            FinishBatch("Claim all selesai",
-                $"{succeeded} berhasil · {failed} gagal", profiles.Length);
+            FinishBatch(
+                _claimStopRequested ? "Claim all dihentikan" : "Claim all selesai",
+                _claimStopRequested
+                    ? $"Dihentikan · {completed}/{queue.Length} diperiksa"
+                    : $"{completed}/{queue.Length} diperiksa",
+                queue.Length);
         }
         finally
         {
-            _claimAllRunning = false;
-            _claimRunning = false;
+            _delayCancellation = null;
             if (_batchRunning)
             {
-                FinishBatch("Claim all selesai", "Proses berakhir.", profiles.Length);
+                FinishBatch("Claim all selesai", "Proses berakhir.", queue.Length);
             }
-            Refresh();
         }
     }
+
+    private ShortcutRow? FindRow(string profileId)
+        => _rows.FirstOrDefault(row => string.Equals(
+            row.ProfileId, profileId, StringComparison.Ordinal));
 
     private async void CheckAllBalanceButton_Click(object sender, RoutedEventArgs e)
     {
@@ -356,7 +393,7 @@ public partial class ShortcutsView : UserControl, IDisposable
     /// </summary>
     private async void ClaimButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_disposed || _claimAllRunning || sender is not FrameworkElement element
+        if (_disposed || _batchRunning || sender is not FrameworkElement element
             || element.Tag is not ShortcutRow row)
         {
             return;
@@ -365,6 +402,29 @@ public partial class ShortcutsView : UserControl, IDisposable
         // Literal: ON shows the browser, OFF hides it. Nothing flips it once
         // the run has started.
         var headless = ShowBrowserToggle.IsChecked != true;
+        _claimStopRequested = false;
+
+        // The panel PAT is single-reveal, so a second click while one claim is
+        // running must not be able to race the first on the same profile.
+        element.IsEnabled = false;
+        SetStatus($"Claiming {row.Account}…");
+        try
+        {
+            await ClaimRowAsync(row, headless);
+        }
+        finally
+        {
+            element.IsEnabled = true;
+        }
+    }
+
+    /// <summary>
+    /// Runs one row's claim, then the login and balance reads it was meant to
+    /// produce. The row's Claim button and Claim all both call this: the batch
+    /// runs the same work, it does not carry a second copy of it.
+    /// </summary>
+    private async Task ClaimRowAsync(ShortcutRow row, bool headless)
+    {
         string? proxy;
         try
         {
@@ -375,14 +435,9 @@ public partial class ShortcutsView : UserControl, IDisposable
             SetStatus(ex.Message);
             return;
         }
-        _claimRunning = true;
-        _claimStopRequested = false;
-        StopClaimButton.IsEnabled = true;
 
-        // The panel PAT is single-reveal, so a second click while one claim is
-        // running must not be able to race the first on the same profile.
-        element.IsEnabled = false;
-        SetStatus($"Claiming {row.Account}…");
+        _claimRunning = true;
+        StopClaimButton.IsEnabled = true;
         try
         {
             // One call: claim, then read the login state and the balance the
@@ -405,26 +460,36 @@ public partial class ShortcutsView : UserControl, IDisposable
         }
         finally
         {
-            element.IsEnabled = true;
             _claimRunning = false;
-            StopClaimButton.IsEnabled = false;
+            // Stop stays usable for the whole batch, including its wait. A lone
+            // row claim turns it off when the row ends.
+            StopClaimButton.IsEnabled = _batchRunning;
         }
 
         // The follow-up reads wrote into the profile JSON; re-reading it is what
         // puts the new key, the login mark and the balance on the row.
-        if (!_disposed) Refresh();
+        if (!_disposed)
+        {
+            Refresh();
+        }
     }
 
     private void StopClaimButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_disposed || !_claimRunning)
+        if (_disposed || (!_claimRunning && !_batchRunning))
         {
             return;
         }
 
         _claimStopRequested = true;
         SetStatus("Stopping claim…");
-        _claims.StopClaim();
+        _delayCancellation?.Cancel();
+        // Between rows only the wait is running; aborting pyhost there would
+        // throw away an idle host that the next claim can reuse.
+        if (_claimRunning)
+        {
+            _claims.StopClaim();
+        }
         StopClaimButton.IsEnabled = false;
     }
 
@@ -723,6 +788,7 @@ public partial class ShortcutsView : UserControl, IDisposable
         }
 
         _disposed = true;
+        _delayCancellation?.Cancel();
         _dateTimer.Stop();
         _dateTimer.Tick -= DateTimer_Tick;
     }

@@ -22,5 +22,6 @@
     <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterLoginService.cs" />
     <Compile Include="..\..\module\agentrouter\Features\Claim\AgentRouterRunProfile.cs" />
     <Compile Include="..\..\module\agentrouter\Features\Shortcuts\OpenCodeProviderStore.cs" />
+    <Compile Include="..\..\module\agentrouter\Features\Shortcuts\LoginCell.cs" />
   </ItemGroup>
 </Project>
