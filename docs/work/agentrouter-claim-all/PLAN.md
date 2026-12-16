@@ -13,6 +13,10 @@ published exe launched (PID 7136) by hand. No live `Claim all` run was performed
 it mutates real accounts, so the operator should exercise it when ready. No push
 has happened yet at the time this paragraph was written.
 
+Follow-up 2026-12-17: the pause between rows is now a random 2–3 minutes
+(120–180 seconds, inclusive) instead of 10–30 seconds. Placement, Stop
+cancellation, and everything else are unchanged.
+
 ## 1. Result and scope
 
 `Claim all` stops being its own claim pipeline and becomes a queue driver over the

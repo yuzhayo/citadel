@@ -254,7 +254,7 @@ public partial class ShortcutsView : UserControl, IDisposable
 
                 // One random pause between rows so the accounts are not hit
                 // back to back. Stop cancels this wait immediately.
-                var delay = TimeSpan.FromSeconds(Random.Shared.Next(10, 31));
+                var delay = TimeSpan.FromSeconds(Random.Shared.Next(120, 181));
                 UpdateBatchProgress(completed, queue.Length,
                     $"{completed}/{queue.Length} selesai · menunggu {delay.TotalSeconds:0} detik");
                 try

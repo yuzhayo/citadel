@@ -1,6 +1,6 @@
 # Citadel agent contract
 
-**Latest change:** Agent Router's `Claim all` now builds a queue from rows whose Login cell is not `✓`, runs each row's own Claim path (claim, login check, balance check) one at a time, leaves `✗`/`—` rows unchecked for the next run, and waits a random 10–30 seconds between rows. Checks: `dotnet build module/agentrouter/Module.Agentrouter.csproj -c Release`, `dotnet test tests/Module.Agentrouter.Tests`, and `python -m unittest module.agentrouter.tests.test_agentrouter_architecture`.
+**Latest change:** Agent Router's `Claim all` now builds a queue from rows whose Login cell is not `✓`, runs each row's own Claim path (claim, login check, balance check) one at a time, leaves `✗`/`—` rows unchecked for the next run, and waits a random 2–3 minutes between rows. Checks: `dotnet build module/agentrouter/Module.Agentrouter.csproj -c Release`, `dotnet test tests/Module.Agentrouter.Tests`, and `python -m unittest module.agentrouter.tests.test_agentrouter_architecture`.
 
 Before discussing, planning, implementing, refactoring, reviewing, or auditing
 Citadel work, read every matching local skill completely. Load generic Yuzskill
